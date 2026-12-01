@@ -27,7 +27,9 @@ are documented in [data access and caching](data-access.md).
 `zonal_stats` and `cached_zonal_stats` return `date`, the requested `zone_col`, and one column per requested statistic, in requested order. `date` is the observation date for `"Original"` or the first day of an aggregated calendar period. When `include_geometry=True`, the result is a GeoDataFrame with geometry in the input boundaries' CRS.
 
 Results retain processing provenance in `attrs["evy"]`. GeoTIFF exports write
-that record to a JSON `evy_provenance` tag.
+that record to a JSON `evy_provenance` tag. On tables the record is a
+dictionary. On rasters it is a JSON string, so datasets save to netCDF: read it
+with `json.loads(data.attrs["evy"])`.
 
 ## Arguments and errors
 
