@@ -120,3 +120,13 @@ def test_dated_detection_skips_cycle_cut_off_by_series_start():
     )
     seasons = detect_growing_seasons(pd.DataFrame({"date": dates, "mean": values}))
     assert seasons.mos.tolist() == [dates[22]]
+
+
+def test_climatology_skips_only_the_sparse_zone():
+    dates = pd.date_range("2023-01-01", periods=12, freq="MS")
+    full = pd.DataFrame(
+        {"date": dates, "mean": np.sin(np.arange(12) / 2) + 1, "zone": "full"}
+    )
+    sparse = pd.DataFrame({"date": dates[:2], "mean": [0.1, 0.3], "zone": "sparse"})
+    result = calculate_phenology(pd.concat([full, sparse]), group_col="zone")
+    assert set(result.zone) == {"full"}

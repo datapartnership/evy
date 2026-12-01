@@ -254,7 +254,11 @@ def calculate_phenology(
     else:
         results = []
         for group_name, group_df in df.groupby(group_col):
-            group_result = _calculate_for_group(group_df)
+            try:
+                group_result = _calculate_for_group(group_df)
+            except ValueError as exc:
+                logger.warning("Skipping %s=%r: %s", group_col, group_name, exc)
+                continue
             group_result[group_col] = group_name
             results.append(group_result)
 
@@ -386,6 +390,33 @@ def detect_growing_seasons(
     dates at the input cadence. The amplitude is the smaller of the EVI
     rise from the left trough and the fall to the right trough.
     Long gaps break the series. Incomplete or weak cycles yield no row.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Observations for one zone.
+    value_col, date_col : str
+        Columns holding the EVI values and their dates.
+    threshold : float
+        Fraction of each cycle's rise (or fall) that marks green-up
+        (or green-down), between 0 and 1.
+    min_prominence : float
+        Smallest EVI rise and fall that counts as a season.
+    min_separation_days : int
+        Smallest gap between two season peaks.
+    max_gap_days : int
+        Longer gaps between observations split the series.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per season with columns ``sos``, ``mos``, ``eos`` and
+        ``amplitude``.
+
+    Raises
+    ------
+    ValueError
+        If a parameter is outside its valid range.
     """
     if not 0 < threshold < 1 or not np.isfinite(min_prominence) or min_prominence <= 0:
         raise ValueError("Require 0 < threshold < 1 and positive min_prominence")
