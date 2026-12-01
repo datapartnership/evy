@@ -18,6 +18,13 @@ outermost rows or columns, so pixel comparisons should use identical grid cells
 and masks. NASA's native HDF4 fill values are converted to NaN before evy's
 shared quality filtering and scaling.
 
+The local backend loads one window: the bounding box of all zones together.
+For zones far apart, such as districts in different countries, that window
+also covers the land between them. Call `zonal_stats` once per region and
+join the results with `pd.concat`, as the multi-country recipe does. In a
+two-zone Rwanda test, separate windows read about 34 times fewer raster cells
+and gave identical statistics.
+
 *Primary source: the [MOD13 User Guide](https://lpdaac.usgs.gov/documents/103/MOD13_User_Guide_V6.pdf).*
 
 ## Quality masking
