@@ -70,8 +70,14 @@ def test_boundary_cache_keeps_previous_file_when_refresh_fails(
     original = cached.read_bytes()
     response = Mock()
     response.json.return_value = {"gjDownloadURL": "unused"}
+    response.content = b"{}"
     monkeypatch.setattr(b.requests, "get", lambda *args, **kwargs: response)
-    monkeypatch.setattr(b.gpd, "read_file", lambda *args: small_boundaries)
+    # Reading a URL directly would use urllib, which geoBoundaries rejects.
+    monkeypatch.setattr(
+        b.gpd,
+        "read_file",
+        lambda source: None if isinstance(source, str) else small_boundaries,
+    )
 
     def fail_write(self, path, **kwargs):
         path.write_text("partial write")

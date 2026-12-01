@@ -1,5 +1,6 @@
 """Fetch and load administrative boundaries."""
 
+import io
 import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -131,7 +132,10 @@ def get_boundaries(
 
     logger.debug(f"Downloading from: {download_url}")
     try:
-        gdf = gpd.read_file(download_url)
+        # geoBoundaries rejects urllib, which gpd.read_file uses for URLs.
+        response = requests.get(download_url, timeout=60)
+        response.raise_for_status()
+        gdf = gpd.read_file(io.BytesIO(response.content))
     except Exception as e:
         raise RuntimeError(f"Failed to download boundary GeoJSON: {e}") from e
 
