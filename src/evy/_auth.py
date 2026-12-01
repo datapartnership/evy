@@ -9,6 +9,7 @@ logger = logging.getLogger(__name__)
 
 _initialized = False
 _initialized_project: str | None = None
+_explicit_project = False
 
 
 def authenticate(project: str | None = None, force: bool = False) -> None:
@@ -32,9 +33,14 @@ def authenticate(project: str | None = None, force: bool = False) -> None:
     RuntimeError
         If authentication fails (prompts user to run 'earthengine authenticate')
     """
-    global _initialized, _initialized_project
+    global _initialized, _initialized_project, _explicit_project
 
-    project = project or os.environ.get("GEE_PROJECT")
+    # An explicit project choice outranks GEE_PROJECT until changed explicitly.
+    explicit = project is not None
+    if not explicit:
+        project = (
+            _initialized_project if _explicit_project else os.environ.get("GEE_PROJECT")
+        )
     if (
         _initialized
         and not force
@@ -56,6 +62,7 @@ def authenticate(project: str | None = None, force: bool = False) -> None:
 
     _initialized = True
     _initialized_project = project
+    _explicit_project = explicit or _explicit_project
     logger.info("Earth Engine initialized successfully")
 
 
