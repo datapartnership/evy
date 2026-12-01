@@ -24,7 +24,7 @@ from evy.cache import _cache_base
 from evy._errors import NoDataError
 
 
-_CRS = "+proj=sinu +R=6371007.181 +nadgrids=@null +wktext"
+_CRS = "+proj=sinu +R=6371007.181"  # matches Planetary Computer exactly
 _TILE_SIZE = 1111950.5196666667
 _BANDS = {"evi_raw": "250m 16 days EVI", "qa": "250m 16 days pixel reliability"}
 _FILENAME = re.compile(r"(M[OY]D13Q1)\.A(\d{7})\.(h\d{2}v\d{2})\.061\.(\d{13})\.hdf")
