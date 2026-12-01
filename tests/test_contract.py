@@ -8,7 +8,8 @@ import rioxarray  # noqa: F401 — activates .rio accessor
 import xarray as xr
 
 from evy import compute_zonal_stats, zonal_stats
-from evy.zonal import _gee_date_batches, _to_output_contract, _resolve_backend_provider
+from evy.zonal import _gee_date_batches, _to_output_contract
+from evy._request import _resolve_backend_provider
 
 
 @pytest.mark.parametrize(

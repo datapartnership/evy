@@ -18,6 +18,7 @@ import xarray as xr
 
 from evy._earthdata import _CRS, _FILENAME, _TILE_SIZE, _find_modis_tiles
 from evy.cache import _cache_base
+from evy._errors import NoDataError
 
 
 # MOD13Q1/MYD13Q1 v061 have 4800 pixels per sinusoidal tile axis.
@@ -176,7 +177,9 @@ def load_modis_laads(boundaries, start_date, end_date):
         )
         by_date.setdefault(date, []).append(tile)
     if not by_date:
-        raise ValueError("NASA MODIS tiles do not intersect the requested bounding box")
+        raise NoDataError(
+            "NASA MODIS tiles do not intersect the requested bounding box"
+        )
     mosaics = [
         xr.combine_by_coords(tiles, combine_attrs="override", join="outer")
         for _, tiles in sorted(by_date.items())

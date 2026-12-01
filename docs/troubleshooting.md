@@ -12,14 +12,10 @@ If your issue isn't here, please [open an issue](https://github.com/datapartners
 
 **Cause:** The current Python environment has never authenticated with Google Earth Engine, or the stored credentials have expired.
 
-**Fix:**
-
-```python
-import evy
-evy.authenticate()
-```
-
-This opens a browser window where you sign in. The resulting token is cached and reused automatically on subsequent runs. Alternatively, set the `GEE_PROJECT` environment variable to your Earth Engine project ID before starting Python.
+**Fix:** Acquire credentials with `earthengine authenticate`, then initialize
+with `evy.authenticate(project="your-project-id")`. Follow the
+[GEE setup steps](data-access.md#configure-google-earth-engine).
+`GEE_PROJECT` supplies the default project ID. It does not authenticate you.
 
 ---
 
@@ -29,7 +25,7 @@ This opens a browser window where you sign in. The resulting token is cached and
 
 **Cause:** The Google Cloud project you're authenticated to has not been registered for Earth Engine access.
 
-**Fix:** Go to [code.earthengine.google.com](https://code.earthengine.google.com), sign in with the same Google account, and follow the prompt to register your project for Earth Engine. After registration, rerun `evy.authenticate()`.
+**Fix:** Go to [code.earthengine.google.com](https://code.earthengine.google.com), sign in with the same Google account, and follow the prompt to register your project for Earth Engine. After registration, run `evy.authenticate(project="your-project-id")`.
 
 ---
 
@@ -39,16 +35,15 @@ This opens a browser window where you sign in. The resulting token is cached and
 
 **Cause:** Synchronous GEE queries are subject to memory and time limits. Large analyses exceed those limits and must be run as export tasks instead.
 
-**Fix:** Add `export_to_drive=True` to the call. evy returns a task ID instead of a DataFrame; the results are written to your Google Drive when the task finishes.
+**Fix:** Submit the query with `export_zonal_stats_to_drive`. It returns a task
+ID. The results are written to Google Drive when the task finishes.
 
 ```python
-task_id = evy.zonal_stats(
+task_id = evy.export_zonal_stats_to_drive(
     boundaries=gdf,
     zone_col="shapeName",
-    backend="gee",
     start_date="2000-01-01",
     end_date="2024-12-31",
-    export_to_drive=True,
     drive_folder="evy_exports",
 )
 evy.check_task_status(task_id)
@@ -88,15 +83,9 @@ Terra and Aqua and remains a separate access route.
 
 **Cause:** Credentials are not persisted to `~/.netrc`.
 
-**Fix:** Log in once with `persist=True`:
-
-```python
-import earthaccess
-earthaccess.login(persist=True)
-```
-
-Subsequent default MODIS calls and `provider="earthdata"` use the persisted credentials
-without prompting. Environment credentials take precedence over `.netrc`.
+**Fix:** Follow the [Earthdata Login setup](data-access.md#configure-nasa-earthdata-login)
+to persist credentials. Check whether environment credentials override the
+saved `.netrc` entry.
 
 ---
 
@@ -104,7 +93,8 @@ without prompting. Environment credentials take precedence over `.netrc`.
 
 **Symptom:** `get_boundaries` returns the same polygons even after GeoBoundaries has published an updated release.
 
-**Cause:** evy caches GeoBoundaries responses under `~/.evy/boundaries/` for faster subsequent access. The cache does not auto-invalidate.
+**Cause:** The boundary cache does not automatically detect a new GeoBoundaries
+release. It lives under `EVY_CACHE_DIR/boundaries` or the platform evy cache.
 
 **Fix:**
 
@@ -113,7 +103,8 @@ evy.clear_cache()            # clear all cached countries
 evy.clear_cache(iso3="KEN")  # clear a single country
 ```
 
-Or manually delete `~/.evy/boundaries/` from your filesystem.
+See [cache locations and invalidation](data-access.md#manage-caches) for the
+current paths. The old working-directory `.evy/boundaries` cache is no longer used.
 
 ---
 
@@ -151,7 +142,9 @@ evy.get_boundaries("KEN", admin_level=1)  # provinces, available for most countr
 
 **Symptom:** The Python process is killed by the OS, or you see `dask` memory warnings when running `zonal_stats(backend="local", ...)` over a country-sized region.
 
-**Cause:** The local backend downloads raster tiles covering the full bounding box. For large countries over many years, this can easily exceed the RAM available to Dask.
+**Cause:** Local computation reads pixels covering the boundary bounding box.
+Large regions and temporal median inputs can exceed available RAM. Extraction
+batching does not impose a peak-memory limit.
 
 **Fix:** Pick one of:
 

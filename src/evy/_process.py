@@ -6,6 +6,8 @@ xarray objects out, with no I/O or external state.
 
 import xarray as xr
 
+from evy._provenance import provenance
+
 EVI_SCALE_FACTOR = 0.0001
 EVI_VALID_MIN = -0.2
 EVI_VALID_MAX = 1.0
@@ -121,4 +123,20 @@ def prepare_evi(ds: xr.Dataset, land_cover: xr.DataArray | None = None) -> xr.Da
     evi = scale_evi(apply_quality_mask(ds))
     if land_cover is not None:
         evi = apply_cropland_mask(evi, land_cover)
-    return evi.rename("evi")
+    evi = evi.rename("evi")
+    metadata = provenance(**ds.attrs.get("evy", {}))
+    metadata.update(
+        quality_policy="pixel_reliability <= 1",
+        scale_factor=EVI_SCALE_FACTOR,
+        valid_range=[EVI_VALID_MIN, EVI_VALID_MAX],
+        mask_cropland=land_cover is not None,
+        temporal_aggregation="none",
+    )
+    if land_cover is not None:
+        metadata.update(land_cover.attrs.get("evy", {}))
+        metadata["landcover_source"] = land_cover.attrs.get("landcover_source", "user")
+        metadata["crop_class"] = int(
+            land_cover.attrs.get("crop_class", CROP_CLASSES[0])
+        )
+    evi.attrs["evy"] = metadata
+    return evi

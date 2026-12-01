@@ -1,8 +1,8 @@
 """Core zonal statistics functionality."""
 
-from datetime import datetime, timedelta
 from functools import reduce
 import logging
+import warnings
 from typing import Literal
 
 import ee
@@ -11,6 +11,8 @@ import pandas as pd
 
 from evy._auth import _ensure_initialized
 from evy._convert import fc_to_dataframe
+from evy._request import ZonalRequest, normalize_request
+from evy._provenance import provenance
 from evy.boundaries import _gdf_to_ee_feature_collection
 from evy.collections import (
     _load_modis_collection,
@@ -20,64 +22,12 @@ from evy.collections import (
 
 logger = logging.getLogger(__name__)
 
-# Output contract shared by both backends: ``date`` (period start), the
-# ``zone_col`` column, one column per stat below, and optionally ``geometry``.
-STATS = ("mean", "median", "min", "max", "std", "sum", "count")
-FREQS = ("Original", "ME", "QE", "YE")
 # evy stat name -> GEE reducer output name (only where they differ).
 _GEE_STAT_NAMES = {"std": "stdDev"}
 # pandas period alias and length in months, for calendar-aligned GEE composites.
 _GEE_PERIODS = {"ME": ("M", 1), "QE": ("Q", 3), "YE": ("Y", 12)}
 _GEE_BATCH_MONTHS = 6
 _GEE_ZONE_BATCH_SIZE = 50
-
-
-def _default_dates(start_date: str | None, end_date: str | None) -> tuple[str, str]:
-    """Fill missing dates: end defaults to today, start to one year earlier."""
-    now = datetime.now()
-    end_date = now.strftime("%Y-%m-%d") if end_date is None else end_date
-    if start_date is None:
-        start_date = (now - timedelta(days=365)).strftime("%Y-%m-%d")
-    return start_date, end_date
-
-
-def _validate_args(backend, source, freq, stats, gee_only: list[str]) -> list[str]:
-    """Check arguments before any download. Returns ``stats`` as a list."""
-    if backend not in ("gee", "local"):
-        raise ValueError(f"Unknown backend: {backend!r}. Available: 'gee', 'local'")
-    if source not in ("modis", "sentinel2"):
-        raise ValueError(f"Unknown source: {source!r}. Available: 'modis', 'sentinel2'")
-    if freq not in FREQS:
-        raise ValueError(f"Unknown freq: {freq!r}. Available: {list(FREQS)}")
-    stats = [stats] if isinstance(stats, str) else list(stats)
-    unknown_stats = [s for s in stats if s not in STATS]
-    if unknown_stats:
-        raise ValueError(f"Unknown stats: {unknown_stats}. Available: {list(STATS)}")
-    if backend == "local":
-        if gee_only:
-            raise ValueError(
-                f"Parameters {gee_only} are only supported with backend='gee'"
-            )
-        if source == "sentinel2":
-            raise ValueError(
-                "Local backend currently only supports MODIS. "
-                "Use source='modis' or backend='gee'."
-            )
-    return stats
-
-
-def _resolve_backend_provider(backend, source, provider):
-    """Resolve MODIS to local LAADS and Sentinel-2 to GEE unless explicitly selected."""
-    from evy.load import _validate_provider
-
-    if backend is None:
-        backend = "local" if source == "modis" else "gee"
-    if provider is None:
-        provider = "laads" if backend == "local" else "planetary_computer"
-    _validate_provider(provider)
-    if backend == "gee" and provider != "planetary_computer":
-        raise ValueError(f"provider={provider!r} requires backend='local'")
-    return backend, provider
 
 
 def zonal_stats(
@@ -164,7 +114,7 @@ def zonal_stats(
         - Sentinel-2: 10m (native resolution)
     export_to_drive:
         GEE only. If True, export results to Google Drive instead of
-        returning them. Useful for large queries that might time out.
+        returning them. Deprecated; use :func:`export_zonal_stats_to_drive`.
     drive_folder:
         GEE only. Google Drive folder name for exports. Default: 'evy_exports'.
     project:
@@ -193,57 +143,133 @@ def zonal_stats(
         statistic, or backend-specific option is unsupported. Loader and
         upstream service errors propagate, including during lazy computation.
     """
-    if not isinstance(boundaries, gpd.GeoDataFrame):
-        raise TypeError(
-            "boundaries must be a GeoDataFrame. "
-            "Use evy.get_boundaries('ISO3') to fetch from GeoBoundaries, "
-            "or evy.load_boundaries('path.shp') to read a local file."
+    request = normalize_request(
+        boundaries,
+        zone_col=zone_col,
+        backend=backend,
+        source=source,
+        start_date=start_date,
+        end_date=end_date,
+        freq=freq,
+        stats=stats,
+        include_geometry=include_geometry,
+        mask_cropland=mask_cropland,
+        landcover_source=landcover_source,
+        provider=provider,
+        scale=scale,
+        project=project,
+    )
+    if request.backend == "local" and (export_to_drive or drive_folder is not None):
+        raise ValueError("Drive export requires backend='gee'")
+    if export_to_drive:
+        warnings.warn(
+            "zonal_stats(export_to_drive=True) is deprecated; use "
+            "export_zonal_stats_to_drive() instead.",
+            DeprecationWarning,
+            stacklevel=2,
         )
-    if zone_col not in boundaries.columns:
-        raise ValueError(
-            f"zone_col='{zone_col}' not found in boundaries. "
-            f"Available columns: {list(boundaries.columns)}"
-        )
+        return _execute_gee(request, drive_folder=drive_folder or "evy_exports")
+    return _execute_request(request)
 
-    backend, provider = _resolve_backend_provider(backend, source, provider)
-    if landcover_source not in ("worldcover", "esri"):
-        raise ValueError("landcover_source must be 'worldcover' or 'esri'")
-    if backend == "gee" and landcover_source != "worldcover":
-        raise ValueError("landcover_source='esri' requires backend='local'")
 
-    gee_only = [
-        name
-        for name, value in [
-            ("scale", scale),
-            ("export_to_drive", export_to_drive),
-            ("drive_folder", drive_folder),
-            ("project", project),
-        ]
-        if value
-    ]
-    stats = _validate_args(backend, source, freq, stats, gee_only)
-    start_date, end_date = _default_dates(start_date, end_date)
+def export_zonal_stats_to_drive(
+    boundaries: gpd.GeoDataFrame,
+    *,
+    zone_col: str,
+    source: Literal["modis", "sentinel2"] = "modis",
+    start_date: str | None = None,
+    end_date: str | None = None,
+    freq: str = "ME",
+    stats: str | list[str] = "mean",
+    mask_cropland: bool = True,
+    scale: int | None = None,
+    drive_folder: str = "evy_exports",
+    project: str | None = None,
+) -> str:
+    """Export GEE zonal statistics to Drive and return its asynchronous task ID.
 
-    if backend == "local":
+    Parameters
+    ----------
+    boundaries : geopandas.GeoDataFrame
+        Georeferenced zone polygons.
+    zone_col : str
+        Zone identifier, excluding reserved output names.
+    source : str
+        ``"modis"`` or ``"sentinel2"``.
+    start_date, end_date : str, optional
+        Inclusive ISO calendar dates. Defaults to the past year through today.
+    freq : str
+        ``"Original"``, ``"ME"``, ``"QE"``, or ``"YE"``.
+    stats : str or list of str
+        Supported statistics in their requested output order.
+    mask_cropland : bool
+        Restrict to Dynamic World cropland before temporal aggregation.
+    scale : int, optional
+        GEE pixel resolution in meters. Defaults to 250 for MODIS or 10 for Sentinel-2.
+    drive_folder : str
+        Destination folder in Google Drive.
+    project : str, optional
+        GEE project used for execution.
+
+    Returns
+    -------
+    str
+        Task ID accepted by :func:`evy.check_task_status`.
+
+    Raises
+    ------
+    ValueError
+        If request options are invalid.
+    RuntimeError
+        If GEE initialization fails.
+    """
+    if not isinstance(drive_folder, str) or not drive_folder:
+        raise ValueError("drive_folder must be a non-empty string")
+    request = normalize_request(
+        boundaries,
+        zone_col=zone_col,
+        backend="gee",
+        source=source,
+        start_date=start_date,
+        end_date=end_date,
+        freq=freq,
+        stats=stats,
+        mask_cropland=mask_cropland,
+        scale=scale,
+        project=project,
+    )
+    return _execute_gee(request, drive_folder=drive_folder)
+
+
+def _execute_request(request: ZonalRequest) -> pd.DataFrame | gpd.GeoDataFrame:
+    if request.backend == "local":
         from evy._zonal_local import _zonal_stats_local
 
         return _zonal_stats_local(
-            boundaries=boundaries,
-            zone_col=zone_col,
-            start_date=start_date,
-            end_date=end_date,
-            freq=freq,
-            stats=stats,
-            include_geometry=include_geometry,
-            mask_cropland=mask_cropland,
-            landcover_source=landcover_source,
-            provider=provider,
+            boundaries=request.boundaries,
+            zone_col=request.zone_col,
+            start_date=request.start_date,
+            end_date=request.end_date,
+            freq=request.freq,
+            stats=list(request.stats),
+            include_geometry=request.include_geometry,
+            mask_cropland=request.mask_cropland,
+            landcover_source=request.landcover_source,
+            provider=request.provider,
         )
+    return _execute_gee(request)
 
+
+def _execute_gee(request: ZonalRequest, *, drive_folder: str | None = None):
+    boundaries = request.boundaries
+    zone_col = request.zone_col
+    source = request.source
+    start_date, end_date = request.start_date, request.end_date
+    freq, stats = request.freq, list(request.stats)
+    mask_cropland = request.mask_cropland
+    include_geometry = request.include_geometry
+    scale, project = request.scale, request.project
     _ensure_initialized(project)
-
-    if scale is None:
-        scale = 250 if source == "modis" else 10
 
     logger.info(
         f"Computing zonal stats for EVI from {source.upper()} "
@@ -251,8 +277,7 @@ def zonal_stats(
     )
 
     boundaries_with_id = boundaries.copy()
-    if "_evy_boundary_id" not in boundaries_with_id:
-        boundaries_with_id["_evy_boundary_id"] = range(len(boundaries_with_id))
+    boundaries_with_id["_evy_boundary_id"] = range(len(boundaries_with_id))
     features = _gdf_to_ee_feature_collection(boundaries_with_id)
     region = features.geometry()
 
@@ -261,7 +286,7 @@ def zonal_stats(
     ee_end = (pd.Timestamp(end_date) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
     reducer = _build_reducer(stats)
 
-    if export_to_drive:
+    if drive_folder is not None:
         ic = _prepare_gee_collection(
             source, start_date, ee_end, region, mask_cropland, freq
         )
@@ -298,8 +323,34 @@ def zonal_stats(
             )
     df = pd.concat(frames, ignore_index=True)
     if include_geometry:
-        df = _join_geometries(df, boundaries)
-    return _to_output_contract(df, zone_col, stats, include_geometry)
+        df = _join_geometries(df, boundaries_with_id)
+    result = _to_output_contract(df, zone_col, stats, include_geometry)
+    result.attrs["evy"] = provenance(
+        backend="gee",
+        provider="gee",
+        source=source,
+        start_date=start_date,
+        end_date=end_date,
+        quality_policy=(
+            "SummaryQA <= 1; DetailedQA VI quality <= 1; no snow/ice"
+            if source == "modis"
+            else "SCL excludes 3, 7, 8, 9, 10; scene cloud percentage < 50"
+        ),
+        mask_cropland=mask_cropland,
+        landcover_source="dynamic_world" if mask_cropland else None,
+        landcover_policy="annual mode; years before 2015 use 2015"
+        if mask_cropland
+        else None,
+        crop_class=4 if mask_cropland else None,
+        temporal_aggregation="none" if freq == "Original" else "median",
+        frequency=freq,
+        spatial_statistics=stats,
+        spatial_weighting="Earth Engine reduceRegions reducer weighting",
+        scale=scale,
+        zone_col=zone_col,
+        geometry_crs=str(boundaries.crs),
+    )
+    return result
 
 
 def _to_output_contract(

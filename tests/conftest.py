@@ -45,7 +45,7 @@ def fake_zonal_df() -> pd.DataFrame:
         {
             "date": pd.to_datetime(["2023-01-31", "2023-02-28"] * 2),
             "shapeName": ["zone_a", "zone_a", "zone_b", "zone_b"],
-            "evi_mean": [0.42, 0.51, 0.33, 0.47],
+            "mean": [0.42, 0.51, 0.33, 0.47],
         }
     )
 

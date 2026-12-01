@@ -55,6 +55,9 @@ uv sync --locked --group notebooks --extra docs
 uv run --locked jupyter lab
 ```
 
+Read the [architecture guide](architecture.md) before changing request validation,
+provider adapters, output contracts, or caching.
+
 ## Testing changes
 
 Add tests for behavior changes, especially CRS and grid alignment, quality masks,

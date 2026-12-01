@@ -20,6 +20,7 @@ import requests
 import xarray as xr
 
 from evy.cache import _cache_base
+from evy._errors import NoDataError
 
 
 _CRS = "+proj=sinu +R=6371007.181 +nadgrids=@null +wktext"
@@ -211,7 +212,7 @@ def _find_modis_tiles(boundaries, start_date, end_date):
             if key not in selected or name > selected[key][0]:
                 selected[key] = name, date, granule
     if not selected:
-        raise ValueError(
+        raise NoDataError(
             f"No NASA MODIS composites start within {start_date}/{end_date} for bbox={bbox}"
         )
 
@@ -259,7 +260,9 @@ def load_modis_earthdata(boundaries, start_date, end_date):
         if tile is not None:
             by_date.setdefault(date, []).append(tile)
     if not by_date:
-        raise ValueError("NASA MODIS tiles do not intersect the requested bounding box")
+        raise NoDataError(
+            "NASA MODIS tiles do not intersect the requested bounding box"
+        )
 
     mosaics = [
         xr.combine_by_coords(tiles, combine_attrs="override", join="outer")

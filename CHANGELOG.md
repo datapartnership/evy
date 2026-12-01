@@ -4,6 +4,11 @@
 
 ### Added
 
+- Shared validated requests for cached and uncached zonal statistics.
+- `export_zonal_stats_to_drive` for GEE exports with a task-ID result.
+- `NoDataError` for empty observation selections across local providers.
+- Processing provenance on raster and tabular results, retained in GeoTIFF tags.
+- Data-access and contributor architecture guides.
 - NASA LAADS OPeNDAP access for Terra and Aqua MODIS, with lazy spatial subsets
   and a validated disk cache.
 - Local distribution checks that install the wheel and source archive into
@@ -15,6 +20,10 @@
 
 ### Changed
 
+- WorldCover masking defaults to the fixed 2021 map and records its selection.
+- Introductory recipes consistently select Planetary Computer without account setup.
+- `zonal_stats(export_to_drive=True)` is deprecated in favor of
+  `export_zonal_stats_to_drive`.
 - MODIS defaults to local LAADS processing and requires Earthdata Login.
   Pass `backend="gee"` for the previous GEE workflow or
   `provider="planetary_computer"` for public STAC access. Sentinel-2 still uses GEE.
@@ -25,6 +34,14 @@
 
 ### Fixed
 
+- Statistics cache keys distinguish geometry, CRS, and zone-to-polygon assignments.
+- Cached output preserves requested statistic-column order.
+- Zone columns that collide with output or internal names are rejected before I/O.
+- Explicit GEE project changes are honored after initialization.
+- Empty Planetary Computer selections fail with a contextual no-data error.
+- GEE credential instructions, cache paths, output CRS documentation, and the
+  phenology recipe now match the implementation.
+- The quickstart no longer requires the contributor-only `attaviz` dependency.
 - GEE date batches use the next calendar period boundary directly, preventing
   a day from being dropped with newer pandas timestamp precision behavior.
 

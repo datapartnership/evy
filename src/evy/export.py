@@ -1,6 +1,7 @@
 """GeoTIFF output for local raster data."""
 
 import os
+import json
 from pathlib import Path
 import tempfile
 
@@ -66,7 +67,14 @@ def export_geotiff(data: xr.DataArray, output_dir: str | Path) -> list[Path]:
         fd, temporary = tempfile.mkstemp(dir=output_dir, suffix=".tif")
         os.close(fd)
         try:
-            layer.transpose("y", "x").rio.to_raster(temporary, compress="LZW")
+            tags = (
+                {"evy_provenance": json.dumps(layer.attrs["evy"], sort_keys=True)}
+                if "evy" in layer.attrs
+                else None
+            )
+            layer.transpose("y", "x").rio.to_raster(
+                temporary, compress="LZW", tags=tags
+            )
             os.link(temporary, path)
         finally:
             Path(temporary).unlink(missing_ok=True)
