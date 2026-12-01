@@ -8,6 +8,7 @@
 - `export_zonal_stats_to_drive` for GEE exports with a task-ID result.
 - `NoDataError` for empty observation selections across local providers.
 - Processing provenance on raster and tabular results, retained in GeoTIFF tags.
+  On rasters, `attrs["evy"]` is a JSON string so datasets save to netCDF.
 - Data-access and contributor architecture guides.
 - NASA LAADS OPeNDAP access for Terra and Aqua MODIS, with lazy spatial subsets
   and a validated disk cache.
@@ -21,6 +22,10 @@
 ### Changed
 
 - WorldCover masking defaults to the fixed 2021 map and records its selection.
+- `load_modis` and `load_evi` accept only `YYYY-MM-DD` date strings, as
+  `zonal_stats` does. Convert `date` or `Timestamp` values with `.isoformat()`.
+- `calculate_phenology(group_col=...)` skips zones with fewer than three observed
+  months and logs a warning, instead of failing for every zone.
 - Introductory recipes consistently select Planetary Computer without account setup.
 - `zonal_stats(export_to_drive=True)` is deprecated in favor of
   `export_zonal_stats_to_drive`.
