@@ -22,7 +22,8 @@ def authenticate(project: str | None = None, force: bool = False) -> None:
     Parameters
     ----------
     project:
-        GEE project ID. If None, uses:
+        GEE project ID. If None, uses the project chosen explicitly earlier
+        in this session; otherwise:
         1. GEE_PROJECT environment variable
         2. Default project from gcloud config
     force:
@@ -36,7 +37,7 @@ def authenticate(project: str | None = None, force: bool = False) -> None:
     global _initialized, _initialized_project, _explicit_project
 
     # An explicit project choice outranks GEE_PROJECT until changed explicitly.
-    explicit = project is not None
+    explicit = bool(project)
     if not explicit:
         project = (
             _initialized_project if _explicit_project else os.environ.get("GEE_PROJECT")

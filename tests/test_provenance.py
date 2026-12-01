@@ -84,7 +84,7 @@ def test_loader_processing_and_geotiff_retain_provenance(
     assert metadata["temporal_aggregation"] == "none"
     path = export_geotiff(data, tmp_path)[0]
     with rasterio.open(path) as raster:
-        assert raster.tags()["evy_provenance"] == data.attrs["evy"]
+        assert json.loads(raster.tags()["evy_provenance"]) == metadata
 
 
 def test_worldcover_default_year_is_explicit_and_recorded(small_boundaries):
@@ -198,3 +198,14 @@ def test_low_level_rejects_reserved_zone_columns(small_boundaries, zone_col):
     boundaries = small_boundaries.rename(columns={"shapeName": zone_col})
     with pytest.raises(ValueError, match="reserved"):
         compute_zonal_stats(_raw(), boundaries, zone_col=zone_col)
+
+
+def test_dict_provenance_from_older_rasters_is_still_read(tmp_path):
+    from evy._provenance import read_provenance
+
+    layer = _raw().evi_raw.isel(time=0, drop=True) / 10000
+    layer.attrs["evy"] = {"provider": "user"}
+    assert read_provenance(layer) == {"provider": "user"}
+    path = export_geotiff(layer, tmp_path)[0]
+    with rasterio.open(path) as raster:
+        assert json.loads(raster.tags()["evy_provenance"]) == {"provider": "user"}

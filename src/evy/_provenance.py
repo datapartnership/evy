@@ -22,4 +22,5 @@ def provenance(**fields) -> dict:
 
 def read_provenance(obj) -> dict:
     """Read raster provenance, stored as JSON so netCDF can save it."""
-    return json.loads(obj.attrs.get("evy", "{}"))
+    value = obj.attrs.get("evy", "{}")
+    return dict(value) if isinstance(value, dict) else json.loads(value)
