@@ -143,3 +143,25 @@ def test_dated_detection_merges_a_mid_season_dip_into_one_season():
     )
     seasons = detect_growing_seasons(pd.DataFrame({"date": dates, "mean": values}))
     assert seasons.mos.tolist() == [dates[29]]
+
+
+def test_climatology_groups_report_bad_arguments_and_all_sparse_zones():
+    dates = pd.date_range("2023-01-01", periods=12, freq="MS")
+    frame = pd.DataFrame(
+        {"date": dates, "mean": np.sin(np.arange(12) / 2) + 1, "zone": "a"}
+    )
+    with pytest.raises(ValueError, match="polyorder"):
+        calculate_phenology(frame, group_col="zone", window_length=4, polyorder=5)
+    with pytest.raises(ValueError, match="No zone"):
+        calculate_phenology(frame.iloc[:2], group_col="zone")
+
+
+def test_dated_detection_does_not_end_a_season_on_a_shoulder_before_the_edge():
+    dates = pd.date_range("2023-01-01", periods=46, freq="8D")
+    i = np.arange(len(dates))
+    # The decline pauses on a small bump, then continues to the last sample,
+    # so the season's true end is cut off.
+    values = np.interp(
+        i, [0, 5, 15, 24, 28, 32, 45], [0.15, 0.15, 0.6, 0.48, 0.42, 0.5, 0.2]
+    )
+    assert detect_growing_seasons(pd.DataFrame({"date": dates, "mean": values})).empty

@@ -11,6 +11,10 @@ from scipy.signal import find_peaks, savgol_filter
 logger = logging.getLogger(__name__)
 
 
+class _TooFewMonths(ValueError):
+    """A zone has too few observed months to detect a season."""
+
+
 def preprocess_series(
     series: pd.Series,
     window_length: int = 5,
@@ -213,7 +217,7 @@ def calculate_phenology(
             .reset_index()
         )
         if monthly["value"].notna().sum() < 3:
-            raise ValueError(
+            raise _TooFewMonths(
                 "At least three observed months are needed to detect a season"
             )
 
@@ -256,12 +260,13 @@ def calculate_phenology(
         for group_name, group_df in df.groupby(group_col):
             try:
                 group_result = _calculate_for_group(group_df)
-            except ValueError as exc:
+            except _TooFewMonths as exc:
                 logger.warning("Skipping %s=%r: %s", group_col, group_name, exc)
                 continue
             group_result[group_col] = group_name
             results.append(group_result)
-
+        if not results:
+            raise ValueError("No zone has at least three observed months")
         return pd.concat(results, ignore_index=True)
 
 
@@ -313,7 +318,8 @@ def get_growing_season(
     if pd.isna(sos) or pd.isna(eos):
         raise ValueError(
             "Could not detect a growing season: the series has no clear rise "
-            "above and fall below the threshold. Choose the months yourself "
+            "above and fall below the threshold, or a crossing falls in a "
+            "month with no observations. Choose the months yourself "
             "and pass them to filter_growing_season()."
         )
 
@@ -459,21 +465,20 @@ def detect_growing_seasons(
                 selected.append(peak)
         selected.sort()
         floor = max(min_prominence, min_relative_amplitude * np.ptp(smoothed))
+        last = len(run) - 1
         while True:
             edges = [0, *selected, len(run) - 1]
             troughs = [
                 left + int(np.argmin(smoothed[left : right + 1]))
                 for left, right in zip(edges, edges[1:])
             ]
-            # A trough on the run's edge may be cut off: the cycle is incomplete.
-            cycles = [
-                (left, peak, right)
-                for left, peak, right in zip(troughs, selected, troughs[1:])
-                if 0 < left and right < len(run) - 1
-            ]
+            cycles = list(zip(troughs, selected, troughs[1:]))
+            # A trough on the run's edge may be cut off, so judge only the
+            # interior side of an edge cycle. Edge cycles are not reported.
             amplitude = {
                 peak: min(
-                    smoothed[peak] - smoothed[left], smoothed[peak] - smoothed[right]
+                    smoothed[peak] - smoothed[left] if left > 0 else np.inf,
+                    smoothed[peak] - smoothed[right] if right < last else np.inf,
                 )
                 for left, peak, right in cycles
             }
@@ -484,6 +489,8 @@ def detect_growing_seasons(
                 break
             selected.remove(min(weak, key=amplitude.get))
         for left, peak, right in cycles:
+            if left == 0 or right == last:
+                continue
             rise = smoothed[peak] - smoothed[left]
             fall = smoothed[peak] - smoothed[right]
             start = (
