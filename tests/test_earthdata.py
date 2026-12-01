@@ -140,6 +140,25 @@ def test_adjacent_tiles_and_missing_tile_at_another_date(nasa):
     assert np.isnan(ds.evi_raw.isel(time=1, x=slice(4, None))).all()
 
 
+def test_missing_interior_tile_preserves_native_resolution(nasa, tmp_path):
+    import rasterio
+
+    add, _, _, _ = nasa
+    add()
+    add(left=8000)
+    evi = evy.load_evi(
+        region(0.10),
+        "2023-01-01",
+        "2023-01-01",
+        provider="earthdata",
+        mask_cropland=False,
+    )
+    assert np.isnan(evi.isel(x=slice(4, 8)).compute()).all()
+    with rasterio.open(evy.export_geotiff(evi, tmp_path / "exports")[0]) as raster:
+        assert raster.res == (1000, 1000)
+        assert raster.width == 12
+
+
 def test_overlap_is_filtered_before_download(nasa):
     add, _, _, fetch = nasa
     add(day=1)

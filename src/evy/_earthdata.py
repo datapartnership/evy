@@ -1,5 +1,6 @@
 """Direct NASA MOD13Q1/MYD13Q1 downloads, normalized to the local pipeline."""
 
+import json
 from datetime import datetime
 from pathlib import Path
 import os
@@ -20,15 +21,52 @@ import requests
 import xarray as xr
 
 from evy.cache import _cache_base
+from evy._errors import NoDataError
 
 
-_CRS = "+proj=sinu +R=6371007.181 +nadgrids=@null +wktext"
+_CRS = "+proj=sinu +R=6371007.181"  # matches Planetary Computer exactly
 _TILE_SIZE = 1111950.5196666667
 _BANDS = {"evi_raw": "250m 16 days EVI", "qa": "250m 16 days pixel reliability"}
 _FILENAME = re.compile(r"(M[OY]D13Q1)\.A(\d{7})\.(h\d{2}v\d{2})\.061\.(\d{13})\.hdf")
 # HDF4's C library is not thread safe; Dask still schedules other work normally.
 _HDF_LOCK = Lock()
 _DOWNLOAD_THREADS = 4
+
+
+def _mosaic_tiles(by_date):
+    """Keep missing interior tiles as nodata on the native MODIS grid."""
+    first = next(iter(by_date.values()))[0]
+    axes = ("x", "y")
+    origin = {axis: float(first[axis][0]) for axis in axes}
+    spacing = dict(zip(axes, first.rio.resolution()))
+    mosaics = []
+    for _, tiles in sorted(by_date.items()):
+        indexed = [
+            tile.assign_coords(
+                {
+                    axis: np.rint(
+                        (tile[axis].values - origin[axis]) / spacing[axis]
+                    ).astype(int)
+                    for axis in axes
+                }
+            )
+            for tile in tiles
+        ]
+        mosaics.append(
+            xr.combine_by_coords(indexed, combine_attrs="override", join="outer")
+        )
+    ds = xr.concat(mosaics, dim="time", join="outer").sortby("time")
+    grid = {
+        axis: np.arange(int(ds[axis].min()), int(ds[axis].max()) + 1) for axis in axes
+    }
+    return (
+        ds.reindex(grid)
+        .assign_coords(
+            {axis: origin[axis] + grid[axis] * spacing[axis] for axis in axes}
+        )
+        .rio.write_crs(_CRS)
+        .rio.write_transform()
+    )
 
 
 def _read_band(path, name, start, count):
@@ -211,7 +249,7 @@ def _find_modis_tiles(boundaries, start_date, end_date):
             if key not in selected or name > selected[key][0]:
                 selected[key] = name, date, granule
     if not selected:
-        raise ValueError(
+        raise NoDataError(
             f"No NASA MODIS composites start within {start_date}/{end_date} for bbox={bbox}"
         )
 
@@ -253,18 +291,18 @@ def load_modis_earthdata(boundaries, start_date, end_date):
                 downloaded[name].replace(cache / name)
 
     by_date = {}
+    source_items = []
     for name, date, _ in sorted(selected.values(), key=lambda item: item[0]):
         path = cache / name
         tile = _open_tile(path, date, bounds)
         if tile is not None:
             by_date.setdefault(date, []).append(tile)
+            source_items.append({"id": name, "date": date.date().isoformat()})
     if not by_date:
-        raise ValueError("NASA MODIS tiles do not intersect the requested bounding box")
+        raise NoDataError(
+            "NASA MODIS tiles do not intersect the requested bounding box"
+        )
 
-    mosaics = [
-        xr.combine_by_coords(tiles, combine_attrs="override", join="outer")
-        for _, tiles in sorted(by_date.items())
-    ]
-    return (
-        xr.concat(mosaics, dim="time", join="outer").sortby("time").rio.write_crs(_CRS)
-    )
+    ds = _mosaic_tiles(by_date)
+    ds.attrs["evy"] = json.dumps({"source_items": source_items})
+    return ds

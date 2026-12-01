@@ -11,11 +11,16 @@ import json
 import logging
 import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Literal, Union
 
 import geopandas as gpd
 import pandas as pd
+import pyarrow.parquet as pq
 from platformdirs import user_cache_dir
+
+from evy._request import normalize_request
+from evy._provenance import PROCESSING_VERSION
 
 
 logger = logging.getLogger(__name__)
@@ -38,25 +43,24 @@ def _resolve_cache_dir() -> Path:
 
 
 def _hash_boundaries(boundaries: gpd.GeoDataFrame, zone_col: str) -> str:
-    """Compact deterministic fingerprint of a boundary GeoDataFrame.
+    """Fingerprint ordered geometry, associated typed identifiers, and CRS."""
+    payload = {
+        "crs": boundaries.crs.to_wkt() if boundaries.crs else None,
+        "zone_dtype": str(boundaries[zone_col].dtype),
+        "zones": [
+            (
+                type(value).__module__,
+                type(value).__qualname__,
+                repr(value),
+                geometry.wkb_hex,
+            )
+            for value, geometry in zip(boundaries[zone_col], boundaries.geometry)
+        ],
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
 
-    Uses total_bounds (rounded to 6 decimal places) + row count + sorted
-    zone identifiers. This is not cryptographic; it's a recipe-iteration
-    cache key. Users wanting bulletproof keying can pass ``cache_key``
-    explicitly.
-    """
-    bounds = tuple(round(float(b), 6) for b in boundaries.total_bounds)
-    zones = tuple(sorted(str(v) for v in boundaries[zone_col].tolist()))
-    payload = json.dumps(
-        {"bounds": bounds, "n": len(boundaries), "zones": zones},
-        sort_keys=True,
-    )
-    return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
-
-# Bump when the zonal_stats output format changes, so old cache files are
-# not returned in the old format. v3: mask each observation before aggregation.
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 
 
 def _make_cache_key(
@@ -79,6 +83,7 @@ def _make_cache_key(
     stats_norm = sorted([stats] if isinstance(stats, str) else list(stats))
     payload = {
         "schema": _SCHEMA_VERSION,
+        "processing_version": PROCESSING_VERSION,
         "extra": extra or {},
         "boundaries": _hash_boundaries(boundaries, zone_col),
         "zone_col": zone_col,
@@ -117,8 +122,8 @@ def cached_zonal_stats(
 ) -> pd.DataFrame | gpd.GeoDataFrame:
     """Disk-cached wrapper around :func:`evy.zonal_stats`.
 
-    On cache miss, calls :func:`evy.zonal_stats` and writes the result as a
-    parquet file. On cache hit, returns the parquet contents directly,
+    Validates requests before cache lookup. On a miss, computes and writes a
+    parquet file. On a hit, projects the cached columns into requested order,
     skipping the expensive STAC/GEE round trip.
 
     Parameters
@@ -128,7 +133,7 @@ def cached_zonal_stats(
         derived from these arguments, so changing any of them produces a
         different cache file (``project`` is not part of the key, because
         it does not change the result). Drive export is not supported; use
-        :func:`evy.zonal_stats` directly for that.
+        :func:`evy.export_zonal_stats_to_drive` for that.
     cache_key : str, optional
         Explicit cache key, used verbatim instead of the hash of call
         arguments. Useful when you want to share an entry across slightly
@@ -158,46 +163,9 @@ def cached_zonal_stats(
     ...                              start_date='2023-01-01', end_date='2023-12-31')
     # First call: ~minutes. Second call: cache hit, ~milliseconds.
     """
-    from evy.zonal import _default_dates, _resolve_backend_provider, zonal_stats
+    from evy.zonal import _execute_request
 
-    backend, provider = _resolve_backend_provider(backend, source, provider)
-
-    if cache_dir is None:
-        cache_dir = _resolve_cache_dir()
-    cache_dir = Path(cache_dir)
-
-    # Resolve default dates now: a key built from None would keep returning
-    # the window that was "the last year" when the entry was first written.
-    start_date, end_date = _default_dates(start_date, end_date)
-
-    key = _make_cache_key(
-        boundaries=boundaries,
-        zone_col=zone_col,
-        backend=backend,
-        source=source,
-        start_date=start_date,
-        end_date=end_date,
-        freq=freq,
-        stats=stats,
-        mask_cropland=mask_cropland,
-        include_geometry=include_geometry,
-        user_key=cache_key,
-        extra={
-            "scale": scale,
-            "landcover_source": landcover_source,
-            "provider": provider,
-        },
-    )
-    cache_file = cache_dir / f"{key}.parquet"
-
-    if cache_file.exists() and not recompute:
-        logger.info("cached_zonal_stats: cache hit (%s)", cache_file)
-        if include_geometry:
-            return gpd.read_parquet(cache_file)
-        return pd.read_parquet(cache_file)
-
-    logger.info("cached_zonal_stats: cache miss, computing (%s)", cache_file.name)
-    result = zonal_stats(
+    request = normalize_request(
         boundaries,
         zone_col=zone_col,
         backend=backend,
@@ -213,11 +181,63 @@ def cached_zonal_stats(
         scale=scale,
         project=project,
     )
+    if cache_dir is None:
+        cache_dir = _resolve_cache_dir()
+    cache_dir = Path(cache_dir)
 
+    key = _make_cache_key(
+        boundaries=boundaries,
+        zone_col=zone_col,
+        backend=request.backend,
+        source=request.source,
+        start_date=request.start_date,
+        end_date=request.end_date,
+        freq=request.freq,
+        stats=list(request.stats),
+        mask_cropland=request.mask_cropland,
+        include_geometry=request.include_geometry,
+        user_key=cache_key,
+        extra={
+            "scale": request.scale,
+            "landcover_source": request.landcover_source,
+            "provider": request.provider,
+        },
+    )
+    cache_file = cache_dir / f"{key}.parquet"
+
+    if cache_file.exists() and not recompute:
+        logger.info("cached_zonal_stats: cache hit (%s)", cache_file)
+        result = (
+            gpd.read_parquet(cache_file)
+            if include_geometry
+            else pd.read_parquet(cache_file)
+        )
+        metadata = pq.read_metadata(cache_file).metadata or {}
+        if b"evy_provenance" in metadata:
+            result.attrs["evy"] = json.loads(metadata[b"evy_provenance"])
+            if "spatial_statistics" in result.attrs["evy"]:
+                result.attrs["evy"]["spatial_statistics"] = list(request.stats)
+        columns = ["date", zone_col, *request.stats]
+        if include_geometry:
+            columns.append("geometry")
+        return result[columns]
+
+    logger.info("cached_zonal_stats: cache miss, computing (%s)", cache_file.name)
+    result = _execute_request(request)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    result.to_parquet(cache_file)
+    with NamedTemporaryFile(dir=cache_dir, suffix=".parquet", delete=False) as staging:
+        temporary = Path(staging.name)
+    try:
+        result.to_parquet(temporary)
+        if "evy" in result.attrs:
+            table = pq.read_table(temporary)
+            metadata = dict(table.schema.metadata or {})
+            metadata[b"evy_provenance"] = json.dumps(result.attrs["evy"]).encode()
+            pq.write_table(table.replace_schema_metadata(metadata), temporary)
+        temporary.replace(cache_file)
+    finally:
+        temporary.unlink(missing_ok=True)
     logger.info("cached_zonal_stats: wrote %s", cache_file)
-
     return result
 
 

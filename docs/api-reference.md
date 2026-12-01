@@ -14,31 +14,22 @@ described below, so changing backends can change masked statistics.
 
 | Backend | Sources | Authentication | Large jobs |
 |---|---|---|---|
-| `"gee"` | MODIS, Sentinel-2 | Google Earth Engine | `export_to_drive=True` |
+| `"gee"` | MODIS, Sentinel-2 | Google Earth Engine | `export_zonal_stats_to_drive` |
 | `"local"` | MODIS | None with Planetary Computer; Earthdata Login with `provider="laads"` or `"earthdata"` | Split large regions or date ranges |
 
 The GEE backend uses Dynamic World for cropland masking. The local backend defaults to ESA WorldCover and also supports annual Esri/Impact Observatory maps with `landcover_source="esri"`, so masked results are not expected to match pixel-for-pixel.
 
-For direct NASA MODIS access, configure Earthdata credentials and use the
-default LAADS provider on `load_modis`, `load_evi`, `zonal_stats`, or
-`cached_zonal_stats`. Install `evy[earthdata]` and select `provider="earthdata"`
-for full-HDF downloads instead. Provider selection and resolved backend choices
-are included in statistics cache keys. See the [NASA access example](../README.md#default-modis-access-nasa-laads)
-for authentication, disk cache behavior, and download size considerations.
-The [full-HDF example](../README.md#full-nasa-hdf-downloads-optional) includes a
-complete statistics call using `provider="earthdata"`.
-
-Use `provider="laads"` for lazy NASA LAADS OPeNDAP subsets of EVI and pixel
-reliability on the native MODIS grid. It supports Terra and Aqua, uses at most
-four concurrent transfers, and caches validated subsets under
-`EVY_CACHE_DIR/laads`. A rasterio/GDAL build with the NetCDF driver is required.
-`provider="earthdata"` remains the full-HDF alternative. No provider is silently
-substituted if a request fails. Source-subset caches are separate from the
-statistics cache and are not removed by `clear_zonal_cache`.
+Provider setup, credential acquisition, download behavior, and cache management
+are documented in [data access and caching](data-access.md).
 
 ## Output contract
 
-`zonal_stats` and `cached_zonal_stats` return `date`, the requested `zone_col`, and one column per requested statistic. `date` is the observation date for `"Original"` or the first day of an aggregated calendar period. When `include_geometry=True`, the result is a GeoDataFrame with geometry in the input boundaries' CRS.
+`zonal_stats` and `cached_zonal_stats` return `date`, the requested `zone_col`, and one column per requested statistic, in requested order. `date` is the observation date for `"Original"` or the first day of an aggregated calendar period. When `include_geometry=True`, the result is a GeoDataFrame with geometry in the input boundaries' CRS.
+
+Results retain processing provenance in `attrs["evy"]`. GeoTIFF exports write
+that record to a JSON `evy_provenance` tag. On tables the record is a
+dictionary. On rasters it is a JSON string, so datasets save to netCDF: read it
+with `json.loads(data.attrs["evy"])`.
 
 ## Arguments and errors
 
@@ -47,15 +38,18 @@ start and end dates are inclusive. Statistics default to `"mean"`, frequency to
 `"ME"`, and cropland masking to `True`. Supported frequencies are `"Original"`,
 `"ME"`, `"QE"`, and `"YE"`. Supported statistics are `"mean"`, `"median"`,
 `"min"`, `"max"`, `"std"`, `"sum"`, and `"count"`; pass a string or list.
-The statistics columns follow the requested order. Row order is not guaranteed;
+`zone_col` must not collide with reserved output or internal names. These include
+`date`, `geometry`, statistic names, `stdDev`, `stdev`, and `_evy_boundary_id`. Rename a conflicting
+identifier column before the call. Row order is not guaranteed;
 sort by date and zone when comparing results. Missing/masked data can produce
 NaN statistics. Counts and sums depend on each backend's pixel weighting.
 
 | Entry point | Result | Errors callers can handle |
 |---|---|---|
-| `zonal_stats` | DataFrame, GeoDataFrame with `include_geometry=True`, or a GEE task ID with `export_to_drive=True` | `TypeError` for non-GeoDataFrame boundaries or unknown keywords; `ValueError` for missing zone columns and unsupported options/combinations |
+| `zonal_stats` | DataFrame or GeoDataFrame with `include_geometry=True`; deprecated `export_to_drive=True` returns a GEE task ID | `TypeError` for non-GeoDataFrame boundaries or unknown keywords; `ValueError` for missing zone columns and unsupported options/combinations |
+| `export_zonal_stats_to_drive` | GEE task ID string | Request-validation and GEE errors |
 | `cached_zonal_stats` | Same tabular schema as `zonal_stats`; no Drive export | Forwarded processing errors; filesystem errors for cache reads/writes |
-| `load_modis` | Lazy Dataset with `evi_raw` and `qa`, dimensions `(time, y, x)` and native raster CRS | `EmptyStacResultError` for empty PC searches; `ValueError` for unknown providers or no NASA observations; `RuntimeError` for NASA authentication/download failures |
+| `load_modis` | Lazy Dataset with `evi_raw` and `qa`, dimensions `(time, y, x)` and native raster CRS | `NoDataError` for no selected observations, with compatible `EmptyStacResultError` for Planetary Computer; `ValueError` for unknown providers; `RuntimeError` for NASA authentication/download failures |
 | `load_evi` | Lazy, quality-filtered and scaled EVI DataArray, dimensions `(time, y, x)` | Loader errors and `ValueError` for unsupported land-cover selection |
 | `export_geotiff` | List of written `Path` objects | `TypeError` for non-DataArray input; `ValueError` for missing CRS or invalid dimensions/names; `FileExistsError` instead of overwriting files |
 
@@ -66,13 +60,18 @@ STAC errors can occur when lazy rasters are computed rather than when loaded.
 Upstream network/GDAL errors may propagate; the table is not an exhaustive list
 of third-party exceptions.
 
-Raw EVI is scaled by 0.0001; processed EVI excludes values outside [-0.2, 1.0]
-and poor-quality pixels. Calendar composites use pixel-wise temporal medians
+Local raw EVI is scaled by 0.0001. Local processed EVI excludes values outside
+[-0.2, 1.0] and poor-quality pixels. GEE uses the quality policy described in
+the [methodology](design-decisions.md#quality-masking). Calendar composites use pixel-wise temporal medians
 before spatial statistics. Identical output schemas do not imply identical
 coverage, masks, or numerical weighting across providers/backends.
 
 Public API compatibility and the deprecation policy are described in the
 [contributor guide](CONTRIBUTING.md#public-api-and-compatibility).
+
+`export_zonal_stats_to_drive` submits a GEE export and always returns a task-ID
+string. The legacy `zonal_stats(export_to_drive=True)` form remains available
+with a `DeprecationWarning`.
 
 ## Boundaries
 
@@ -104,6 +103,9 @@ Public API compatibility and the deprecation policy are described in the
 ```{autodoc2-object} evy.zonal.zonal_stats
 ```
 
+```{autodoc2-object} evy.zonal.export_zonal_stats_to_drive
+```
+
 ```{autodoc2-object} evy.cache.cached_zonal_stats
 ```
 
@@ -116,7 +118,10 @@ Public API compatibility and the deprecation policy are described in the
 ```{autodoc2-object} evy.load.load_landcover
 ```
 
-```{autodoc2-object} evy.load.EmptyStacResultError
+```{autodoc2-object} evy._errors.NoDataError
+```
+
+```{autodoc2-object} evy._errors.EmptyStacResultError
 ```
 
 ```{autodoc2-object} evy._zonal_local.compute_zonal_stats
@@ -125,33 +130,10 @@ Public API compatibility and the deprecation policy are described in the
 (raster-loading-and-geotiff-export)=
 ## Raster loading and GeoTIFF export
 
-See the [runnable GeoTIFF export recipe](../notebooks/recipes/geotiff-export.ipynb) for EVI, land-cover, and binary crop-mask examples.
-
-Raster output uses the local backend without GEE authentication. The default
-LAADS provider requires NASA credentials; PC remains an explicit option. No zonal
-aggregation is performed by `load_evi` or `export_geotiff`.
-
-```python
-import evy
-
-boundaries = evy.get_boundaries("RWA", admin_level=1)
-evi = evy.load_evi(
-    boundaries, "2023-01-01", "2023-01-31",
-    landcover_source="esri",  # mask_cropland=True by default
-)
-paths = evy.export_geotiff(evi, "output/evi")
-# One quality-filtered, scaled, crop-masked TIFF per MODIS observation.
-# Set mask_cropland=False for EVI over all land-cover classes.
-
-# Native 10 m land cover, without resampling it to MODIS resolution:
-lc = evy.load_landcover(boundaries, source="esri", year=2025)
-evy.export_geotiff(lc.rename("landcover_2025"), "output/landcover")
-
-# Binary cropland: 1=crop, 0=other, 255=nodata.
-crops = (lc == 5).where(lc != 0, 255).astype("uint8")
-crops = crops.rename("cropland_2025").rio.write_nodata(255)
-evy.export_geotiff(crops, "output/cropland")
-```
+The [GeoTIFF export recipe](../notebooks/recipes/geotiff-export.ipynb) contains
+EVI, land-cover, and binary crop-mask examples. `load_evi` returns filtered pixels
+without zonal or temporal aggregation. Provider prerequisites are described in
+[data access and caching](data-access.md).
 
 Esri/Impact Observatory v003 maps cover 2017–2025 and use class 5 for crops.
 They are read from the public assets linked by the
@@ -180,6 +162,9 @@ split large regions and date ranges to keep memory and downloads manageable.
 ## Phenology
 
 ```{autodoc2-object} evy.phenology.calculate_phenology
+```
+
+```{autodoc2-object} evy.phenology.detect_growing_seasons
 ```
 
 ```{autodoc2-object} evy.phenology.extract_phenology
@@ -222,4 +207,4 @@ These module-level constants are convenience aliases for common values. They are
 | `evy.QUARTERLY` | `"QE"` | Calendar quarters; `date` is the first day of the quarter |
 | `evy.YEARLY` | `"YE"` | Calendar years; `date` is 1 January |
 | `evy.ANNUAL` | `"YE"` | Alias for `evy.YEARLY` |
-| `evy.CRS` | `"EPSG:4326"` | Default coordinate reference system for inputs and outputs |
+| `evy.CRS` | `"EPSG:4326"` | WGS 84 convenience constant; raster outputs retain their native CRS |

@@ -5,6 +5,7 @@ parts:
   - caption: Getting Started
     chapters:
       - file: docs/installation
+      - file: docs/data-access
       - file: notebooks/quickstart
 
   - caption: How-to Guides
@@ -28,6 +29,7 @@ parts:
   - caption: About
     chapters:
       - file: docs/CONTRIBUTING
+      - file: docs/architecture
       - file: CHANGELOG
       - file: docs/code-of-conduct
       - file: docs/citation

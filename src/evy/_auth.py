@@ -8,6 +8,8 @@ import ee
 logger = logging.getLogger(__name__)
 
 _initialized = False
+_initialized_project: str | None = None
+_explicit_project = False
 
 
 def authenticate(project: str | None = None, force: bool = False) -> None:
@@ -20,7 +22,8 @@ def authenticate(project: str | None = None, force: bool = False) -> None:
     Parameters
     ----------
     project:
-        GEE project ID. If None, uses:
+        GEE project ID. If None, uses the project chosen explicitly earlier
+        in this session; otherwise:
         1. GEE_PROJECT environment variable
         2. Default project from gcloud config
     force:
@@ -31,14 +34,21 @@ def authenticate(project: str | None = None, force: bool = False) -> None:
     RuntimeError
         If authentication fails (prompts user to run 'earthengine authenticate')
     """
-    global _initialized
+    global _initialized, _initialized_project, _explicit_project
 
-    if _initialized and not force:
+    # An explicit project choice outranks GEE_PROJECT until changed explicitly.
+    explicit = bool(project)
+    if not explicit:
+        project = (
+            _initialized_project if _explicit_project else os.environ.get("GEE_PROJECT")
+        )
+    if (
+        _initialized
+        and not force
+        and (project is None or project == _initialized_project)
+    ):
         logger.debug("Earth Engine already initialized")
         return
-
-    if project is None:
-        project = os.environ.get("GEE_PROJECT")
 
     try:
         ee.Initialize(project=project)
@@ -52,6 +62,8 @@ def authenticate(project: str | None = None, force: bool = False) -> None:
         raise RuntimeError(f"Failed to initialize Earth Engine: {e}") from e
 
     _initialized = True
+    _initialized_project = project
+    _explicit_project = explicit or _explicit_project
     logger.info("Earth Engine initialized successfully")
 
 
@@ -74,5 +86,4 @@ def _ensure_initialized(project: str | None = None) -> None:
 
     Called by other modules before performing GEE operations.
     """
-    if not _initialized:
-        authenticate(project=project)
+    authenticate(project=project)

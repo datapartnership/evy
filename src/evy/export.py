@@ -1,5 +1,6 @@
 """GeoTIFF output for local raster data."""
 
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -8,6 +9,8 @@ import numpy as np
 import pandas as pd
 import rioxarray  # noqa: F401 — activates .rio accessor
 import xarray as xr
+
+from evy._provenance import read_provenance
 
 
 def export_geotiff(data: xr.DataArray, output_dir: str | Path) -> list[Path]:
@@ -66,7 +69,14 @@ def export_geotiff(data: xr.DataArray, output_dir: str | Path) -> list[Path]:
         fd, temporary = tempfile.mkstemp(dir=output_dir, suffix=".tif")
         os.close(fd)
         try:
-            layer.transpose("y", "x").rio.to_raster(temporary, compress="LZW")
+            tags = (
+                {"evy_provenance": json.dumps(read_provenance(layer), sort_keys=True)}
+                if "evy" in layer.attrs
+                else None
+            )
+            layer.transpose("y", "x").rio.to_raster(
+                temporary, compress="LZW", tags=tags
+            )
             os.link(temporary, path)
         finally:
             Path(temporary).unlink(missing_ok=True)

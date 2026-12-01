@@ -70,10 +70,10 @@ def test_cached_zonal_stats_keys_on_resolved_default_dates(
     tmp_path, small_boundaries, fake_zonal_df
 ):
     """Without dates, the key must use today's window, not a frozen None."""
-    with patch("evy.zonal.zonal_stats", return_value=fake_zonal_df) as mock_zs:
+    with patch("evy.zonal._execute_request", return_value=fake_zonal_df) as mock_zs:
         cached_zonal_stats(small_boundaries, zone_col="shapeName", cache_dir=tmp_path)
-    _, kwargs = mock_zs.call_args
-    assert kwargs["start_date"] is not None and kwargs["end_date"] is not None
+    request = mock_zs.call_args.args[0]
+    assert request.start_date is not None and request.end_date is not None
 
 
 def test_make_cache_key_honors_user_key(small_boundaries):
@@ -99,7 +99,7 @@ def test_cached_zonal_stats_writes_then_reads(
     """First call computes + writes parquet; second call hits the cache."""
     cache_dir = tmp_path / "zonal_cache"
 
-    with patch("evy.zonal.zonal_stats", return_value=fake_zonal_df) as mock_zs:
+    with patch("evy.zonal._execute_request", return_value=fake_zonal_df) as mock_zs:
         first = cached_zonal_stats(
             small_boundaries,
             zone_col="shapeName",
@@ -131,7 +131,7 @@ def test_cached_zonal_stats_recompute_forces_recall(
     tmp_path, small_boundaries, fake_zonal_df
 ):
     cache_dir = tmp_path / "zonal_cache"
-    with patch("evy.zonal.zonal_stats", return_value=fake_zonal_df) as mock_zs:
+    with patch("evy.zonal._execute_request", return_value=fake_zonal_df) as mock_zs:
         cached_zonal_stats(
             small_boundaries,
             zone_col="shapeName",
@@ -163,7 +163,7 @@ def test_cached_zonal_stats_rejects_drive_export(small_boundaries):
 
 def test_clear_zonal_cache_removes_files(tmp_path, small_boundaries, fake_zonal_df):
     cache_dir = tmp_path / "zonal_cache"
-    with patch("evy.zonal.zonal_stats", return_value=fake_zonal_df):
+    with patch("evy.zonal._execute_request", return_value=fake_zonal_df):
         cached_zonal_stats(
             small_boundaries,
             zone_col="shapeName",
@@ -202,8 +202,9 @@ def test_cached_zonal_stats_roundtrips_geometry(
         crs="EPSG:4326",
     )
 
+    fake_gdf.attrs["evy"] = {"provider": "laads", "processing_version": "1"}
     cache_dir = tmp_path / "zonal_cache"
-    with patch("evy.zonal.zonal_stats", return_value=fake_gdf) as mock_zs:
+    with patch("evy.zonal._execute_request", return_value=fake_gdf) as mock_zs:
         first = cached_zonal_stats(
             small_boundaries,
             zone_col="shapeName",
@@ -228,10 +229,11 @@ def test_cached_zonal_stats_roundtrips_geometry(
     assert isinstance(second, gpd.GeoDataFrame)
     assert second.crs.to_epsg() == 4326
     assert second.geometry.notna().all()
+    assert second.attrs["evy"] == fake_gdf.attrs["evy"]
 
 
 def test_cache_separates_landcover_sources(tmp_path, small_boundaries, fake_zonal_df):
-    with patch("evy.zonal.zonal_stats", return_value=fake_zonal_df) as zs:
+    with patch("evy.zonal._execute_request", return_value=fake_zonal_df) as zs:
         for source in ("worldcover", "esri", "esri"):
             cached_zonal_stats(
                 small_boundaries,
@@ -243,11 +245,11 @@ def test_cache_separates_landcover_sources(tmp_path, small_boundaries, fake_zona
                 cache_dir=tmp_path,
             )
     assert zs.call_count == 2
-    assert zs.call_args.kwargs["landcover_source"] == "esri"
+    assert zs.call_args.args[0].landcover_source == "esri"
 
 
 def test_cache_separates_modis_providers(tmp_path, small_boundaries, fake_zonal_df):
-    with patch("evy.zonal.zonal_stats", return_value=fake_zonal_df) as zs:
+    with patch("evy.zonal._execute_request", return_value=fake_zonal_df) as zs:
         for provider in ("planetary_computer", "earthdata", "laads", "laads"):
             cached_zonal_stats(
                 small_boundaries,
@@ -259,16 +261,16 @@ def test_cache_separates_modis_providers(tmp_path, small_boundaries, fake_zonal_
                 cache_dir=tmp_path,
             )
     assert zs.call_count == 3
-    assert zs.call_args.kwargs["provider"] == "laads"
+    assert zs.call_args.args[0].provider == "laads"
 
 
 def test_default_and_explicit_laads_share_resolved_cache_key(
     tmp_path, small_boundaries, fake_zonal_df
 ):
-    with patch("evy.zonal.zonal_stats", return_value=fake_zonal_df) as zs:
+    with patch("evy.zonal._execute_request", return_value=fake_zonal_df) as zs:
         cached_zonal_stats(small_boundaries, zone_col="shapeName", cache_dir=tmp_path)
-        assert zs.call_args.kwargs["backend"] == "local"
-        assert zs.call_args.kwargs["provider"] == "laads"
+        assert zs.call_args.args[0].backend == "local"
+        assert zs.call_args.args[0].provider == "laads"
         cached_zonal_stats(
             small_boundaries,
             zone_col="shapeName",
@@ -277,3 +279,42 @@ def test_default_and_explicit_laads_share_resolved_cache_key(
             cache_dir=tmp_path,
         )
     assert zs.call_count == 1
+
+
+def test_hash_boundaries_tracks_geometry_associations_and_crs(small_boundaries):
+    swapped = small_boundaries.copy()
+    swapped.geometry = list(reversed(list(swapped.geometry)))
+    assert _hash_boundaries(small_boundaries, "shapeName") != _hash_boundaries(
+        swapped, "shapeName"
+    )
+    other_crs = small_boundaries.set_crs(3857, allow_override=True)
+    assert _hash_boundaries(small_boundaries, "shapeName") != _hash_boundaries(
+        other_crs, "shapeName"
+    )
+
+
+def test_cached_statistics_follow_requested_order(tmp_path, small_boundaries):
+    expected = pd.DataFrame(
+        {
+            "date": pd.to_datetime(["2023-01-01"]),
+            "shapeName": ["zone_a"],
+            "mean": [0.5],
+            "std": [0.1],
+        }
+    )
+    expected.attrs["evy"] = {"provider": "laads", "processing_version": "1"}
+    with patch("evy.zonal._execute_request", return_value=expected):
+        cached_zonal_stats(
+            small_boundaries,
+            zone_col="shapeName",
+            stats=["mean", "std"],
+            cache_dir=tmp_path,
+        )
+        result = cached_zonal_stats(
+            small_boundaries,
+            zone_col="shapeName",
+            stats=["std", "mean"],
+            cache_dir=tmp_path,
+        )
+    assert list(result.columns) == ["date", "shapeName", "std", "mean"]
+    assert result.attrs["evy"] == expected.attrs["evy"]

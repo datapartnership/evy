@@ -6,9 +6,13 @@ import numpy as np
 import pandas as pd
 import geopandas as gpd
 
-from scipy.signal import savgol_filter
+from scipy.signal import find_peaks, savgol_filter
 
 logger = logging.getLogger(__name__)
+
+
+class _TooFewMonths(ValueError):
+    """A zone has too few observed months to detect a season."""
 
 
 def preprocess_series(
@@ -53,6 +57,8 @@ def preprocess_series(
     np.ndarray
         Smoothed values as a float array, same length as the input series.
     """
+    if series.notna().sum() < 3:
+        raise ValueError("At least three observations are needed to smooth a season")
     series = series.copy()
 
     # Step 1
@@ -115,19 +121,24 @@ def extract_phenology(
 
     sos = None
     eos = None
-    mos = dates[int(np.argmax(smoothed))]
+    mos = None
 
     threshold_value = min_val + threshold * amplitude
 
     # A flat series has no season; skip detection so float noise from the
     # smoothing step cannot create a fake SOS.
+    start = None
     if not np.isclose(amplitude, 0.0):
         for i in range(1, len(smoothed)):
-            if sos is None and smoothed[i] > threshold_value:
+            if start is None and smoothed[i] > threshold_value:
+                start = i
                 sos = dates[i]
-            elif sos is not None and smoothed[i] < threshold_value:
+            elif start is not None and smoothed[i] < threshold_value:
                 eos = dates[i]
                 break
+        if start is not None:
+            end = i if eos is not None else len(smoothed)
+            mos = dates[start + int(np.argmax(smoothed[start:end]))]
 
     return {
         "sos": sos,
@@ -200,9 +211,15 @@ def calculate_phenology(
         """Calculate phenology for a single group."""
         monthly = (
             group_df.assign(month=group_df[date_col].dt.month)
-            .groupby("month", as_index=False)
+            .groupby("month")
             .agg(value=(value_col, "mean"))
+            .reindex(range(1, 13))
+            .reset_index()
         )
+        if monthly["value"].notna().sum() < 3:
+            raise _TooFewMonths(
+                "At least three observed months are needed to detect a season"
+            )
 
         # Rotate the cycle to start at the lowest month, so a season that
         # crosses the new year is one contiguous run instead of two pieces.
@@ -221,11 +238,17 @@ def calculate_phenology(
             threshold=threshold,
         )
 
+        # Interpolated months fill the smoother's window but are not evidence:
+        # hide their smoothed values and never report them as season dates.
+        observed = rotated["value"].notna().to_numpy()
         result = rotated.assign(
-            smoothed=np.round(smoothed, 4),
-            sos=phenology["sos"],
-            mos=phenology["mos"],
-            eos=phenology["eos"],
+            smoothed=np.where(observed, np.round(smoothed, 4), np.nan),
+            **{
+                key: phenology[key]
+                if phenology[key] in set(rotated["month"][observed])
+                else None
+                for key in ("sos", "mos", "eos")
+            },
         )
 
         return result.sort_values("month").reset_index(drop=True)
@@ -235,10 +258,15 @@ def calculate_phenology(
     else:
         results = []
         for group_name, group_df in df.groupby(group_col):
-            group_result = _calculate_for_group(group_df)
+            try:
+                group_result = _calculate_for_group(group_df)
+            except _TooFewMonths as exc:
+                logger.warning("Skipping %s=%r: %s", group_col, group_name, exc)
+                continue
             group_result[group_col] = group_name
             results.append(group_result)
-
+        if not results:
+            raise ValueError("No zone has at least three observed months")
         return pd.concat(results, ignore_index=True)
 
 
@@ -290,7 +318,8 @@ def get_growing_season(
     if pd.isna(sos) or pd.isna(eos):
         raise ValueError(
             "Could not detect a growing season: the series has no clear rise "
-            "above and fall below the threshold. Choose the months yourself "
+            "above and fall below the threshold, or a crossing falls in a "
+            "month with no observations. Choose the months yourself "
             "and pass them to filter_growing_season()."
         )
 
@@ -348,3 +377,135 @@ def filter_growing_season(
     if result.empty:
         logger.warning("No data found in growing season range")
     return result
+
+
+def detect_growing_seasons(
+    df: pd.DataFrame,
+    *,
+    value_col: str = "mean",
+    date_col: str = "date",
+    threshold: float = 0.2,
+    min_prominence: float = 0.05,
+    min_relative_amplitude: float = 0.35,
+    min_separation_days: int = 60,
+    max_gap_days: int = 40,
+) -> pd.DataFrame:
+    """Detect individual seasons in one zone's dated EVI observations.
+
+    Supply original-cadence data, including observations beyond both ends of
+    the reporting window. Each row contains green-up, peak, and green-down
+    dates at the input cadence. The amplitude is the smaller of the EVI
+    rise from the left trough and the fall to the right trough.
+    Long gaps break the series. Incomplete or weak cycles yield no row.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Observations for one zone.
+    value_col, date_col : str
+        Columns holding the EVI values and their dates.
+    threshold : float
+        Fraction of each cycle's rise (or fall) that marks green-up
+        (or green-down), between 0 and 1. The default 0.2 is near MCD12Q2's
+        15% greenup and dormancy: ``eos`` marks dormancy, usually after
+        harvest. Use 0.5 for mid-greenup and mid-greendown, which MCD12Q2
+        reports as more stable.
+    min_prominence : float
+        Smallest EVI rise and fall that counts as a season.
+    min_relative_amplitude : float
+        Smallest rise and fall as a fraction of the series' smoothed EVI
+        range, between 0 and 1. A weaker cycle merges into its neighbours.
+        The default 0.35 follows MODIS MCD12Q2 (Gray et al., 2022).
+    min_separation_days : int
+        Smallest gap between two season peaks.
+    max_gap_days : int
+        Longer gaps between observations split the series.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per season with columns ``sos``, ``mos``, ``eos`` and
+        ``amplitude``.
+
+    Raises
+    ------
+    ValueError
+        If a parameter is outside its valid range.
+    """
+    if not 0 < threshold < 1 or not np.isfinite(min_prominence) or min_prominence <= 0:
+        raise ValueError("Require 0 < threshold < 1 and positive min_prominence")
+    if not 0 <= min_relative_amplitude < 1:
+        raise ValueError("Require 0 <= min_relative_amplitude < 1")
+    if not 0 < min_separation_days or not 0 < max_gap_days:
+        raise ValueError("Separation and gap limits must be positive")
+    values = pd.to_numeric(df[value_col])
+    series = (
+        values.where(np.isfinite(values))
+        .groupby(pd.to_datetime(df[date_col]))
+        .mean()
+        .dropna()
+        .sort_index()
+    )
+    dates = series.index
+    gaps = dates.to_series().diff().gt(pd.Timedelta(days=max_gap_days)).cumsum()
+    records = []
+    for _, run in series.groupby(gaps):
+        if len(run) < 5:
+            continue
+        smoothed = preprocess_series(run)
+        peaks, properties = find_peaks(smoothed, prominence=min_prominence)
+        selected = []
+        for idx in np.argsort(-properties["prominences"], kind="stable"):
+            peak = peaks[idx]
+            if all(
+                abs(run.index[peak] - run.index[other])
+                >= pd.Timedelta(days=min_separation_days)
+                for other in selected
+            ):
+                selected.append(peak)
+        selected.sort()
+        floor = max(min_prominence, min_relative_amplitude * np.ptp(smoothed))
+        last = len(run) - 1
+        while True:
+            edges = [0, *selected, len(run) - 1]
+            troughs = [
+                left + int(np.argmin(smoothed[left : right + 1]))
+                for left, right in zip(edges, edges[1:])
+            ]
+            cycles = list(zip(troughs, selected, troughs[1:]))
+            # A trough on the run's edge may be cut off, so judge only the
+            # interior side of an edge cycle. Edge cycles are not reported.
+            amplitude = {
+                peak: min(
+                    smoothed[peak] - smoothed[left] if left > 0 else np.inf,
+                    smoothed[peak] - smoothed[right] if right < last else np.inf,
+                )
+                for left, peak, right in cycles
+            }
+            # Drop the weakest cycle below the floor and re-split, so its
+            # neighbours absorb it, as MCD12Q2 does.
+            weak = [peak for peak in amplitude if amplitude[peak] < floor]
+            if not weak:
+                break
+            selected.remove(min(weak, key=amplitude.get))
+        for left, peak, right in cycles:
+            if left == 0 or right == last:
+                continue
+            rise = smoothed[peak] - smoothed[left]
+            fall = smoothed[peak] - smoothed[right]
+            start = (
+                left
+                + np.flatnonzero(
+                    smoothed[left : peak + 1] >= smoothed[left] + threshold * rise
+                )[0]
+            )
+            end = (
+                peak
+                + np.flatnonzero(
+                    smoothed[peak : right + 1] <= smoothed[right] + threshold * fall
+                )[0]
+            )
+            records.append(
+                (run.index[start], run.index[peak], run.index[end], amplitude[peak])
+            )
+    return pd.DataFrame(records, columns=["sos", "mos", "eos", "amplitude"])

@@ -4,7 +4,10 @@ All functions are side-effect-free: they take xarray objects in and return
 xarray objects out, with no I/O or external state.
 """
 
+import json
 import xarray as xr
+
+from evy._provenance import provenance, read_provenance
 
 EVI_SCALE_FACTOR = 0.0001
 EVI_VALID_MIN = -0.2
@@ -75,6 +78,13 @@ def apply_cropland_mask(evi: xr.DataArray, land_cover: xr.DataArray) -> xr.DataA
     xr.DataArray
         EVI values with non-cropland pixels set to NaN.
     """
+    if evi.rio.crs is None or evi.rio.crs != land_cover.rio.crs:
+        raise ValueError("Land cover and EVI must have the same declared CRS")
+    if set(land_cover.dims) not in ({"x", "y"}, {"year", "x", "y"}) or any(
+        not evi.get_index(axis).equals(land_cover.get_index(axis))
+        for axis in ("x", "y")
+    ):
+        raise ValueError("Land cover must match the EVI grid on x and y")
     if "year" in land_cover.dims:
         years = evi.time.dt.year
         missing = set(years.values) - set(land_cover.year.values)
@@ -121,4 +131,20 @@ def prepare_evi(ds: xr.Dataset, land_cover: xr.DataArray | None = None) -> xr.Da
     evi = scale_evi(apply_quality_mask(ds))
     if land_cover is not None:
         evi = apply_cropland_mask(evi, land_cover)
-    return evi.rename("evi")
+    evi = evi.rename("evi")
+    metadata = provenance(**read_provenance(ds))
+    metadata.update(
+        quality_policy="pixel_reliability <= 1",
+        scale_factor=EVI_SCALE_FACTOR,
+        valid_range=[EVI_VALID_MIN, EVI_VALID_MAX],
+        mask_cropland=land_cover is not None,
+        temporal_aggregation="none",
+    )
+    if land_cover is not None:
+        metadata.update(read_provenance(land_cover))
+        metadata["landcover_source"] = land_cover.attrs.get("landcover_source", "user")
+        metadata["crop_class"] = int(
+            land_cover.attrs.get("crop_class", CROP_CLASSES[0])
+        )
+    evi.attrs["evy"] = json.dumps(metadata)
+    return evi

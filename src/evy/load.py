@@ -1,9 +1,11 @@
 """Data loading from STAC items via odc-stac."""
 
+import json
 import logging
 from datetime import datetime, timezone
 
 import requests
+import pandas as pd
 import pystac
 from shapely.geometry import shape
 
@@ -20,6 +22,10 @@ from tenacity import (
     wait_exponential,
 )
 
+from evy._errors import EmptyStacResultError
+from evy._provenance import provenance, read_provenance
+from evy._request import PROVIDERS, validate_dates
+
 
 logger = logging.getLogger(__name__)
 
@@ -29,10 +35,6 @@ _PC_STAC_URL = "https://planetarycomputer.microsoft.com/api/stac/v1"
 # aborting the whole analysis on one flaky tile. Runs once at import, so a
 # later odc.stac.configure_rio() call by the user still takes precedence.
 odc_stac.configure_rio(cloud_defaults=True)
-
-
-class EmptyStacResultError(RuntimeError):
-    """Raised when a STAC search returns zero items for the given query."""
 
 
 def _is_transient(exc: BaseException) -> bool:
@@ -109,7 +111,7 @@ def load_modis(
         Lazy Dataset of the composites whose start date falls inside
         ``[start_date, end_date]``, with two variables:
 
-        - ``evi_raw`` : int16 EVI values (scaled ×10000 per MODIS convention)
+        - ``evi_raw`` : unscaled EVI values (stored ×10000 per MODIS convention)
         - ``qa`` : pixel reliability (0=good, 1=marginal, 2=snow/ice, 3=cloudy)
 
         Both are indexed by ``(time, y, x)``. Planetary Computer uses chunks
@@ -122,8 +124,12 @@ def load_modis(
         If the STAC catalog returns zero items for the requested bbox and
         date range. The message includes the bbox, dates, and collection
         name so the caller can diagnose the query.
+    NoDataError
+        If no composites start in the requested range, including after
+        filtering overlapping discovery results. Planetary Computer uses
+        the compatible ``EmptyStacResultError`` subclass.
     ValueError
-        For an unknown provider, or no matching NASA composites.
+        For an unknown provider or invalid date range.
     RuntimeError
         If NASA authentication fails or a download is incomplete.
 
@@ -136,14 +142,17 @@ def load_modis(
     {'time': 23, 'y': ..., 'x': ...}
     """
     _validate_provider(provider)
+    validate_dates(start_date, end_date)
     if provider == "laads":
         from evy._laads import load_modis_laads
 
-        return load_modis_laads(boundaries, start_date, end_date)
+        ds = load_modis_laads(boundaries, start_date, end_date)
+        return _describe_modis(ds, provider, start_date, end_date)
     if provider == "earthdata":
         from evy._earthdata import load_modis_earthdata
 
-        return load_modis_earthdata(boundaries, start_date, end_date)
+        ds = load_modis_earthdata(boundaries, start_date, end_date)
+        return _describe_modis(ds, provider, start_date, end_date)
 
     bbox = boundaries.to_crs(4326).total_bounds
     datetime_range = f"{start_date}/{end_date}"
@@ -181,7 +190,45 @@ def load_modis(
     # STAC matches any 16-day composite that *overlaps* the range, so a
     # composite starting before start_date can be returned. Keep only
     # composites that start inside the range, as the GEE backend does.
-    return ds.sel(time=slice(start_date, end_date))
+    ds = ds.sel(time=slice(start_date, end_date))
+    if ds.sizes["time"] == 0:
+        raise EmptyStacResultError(
+            f"No MODIS composites start within {start_date}/{end_date} "
+            f"for provider='planetary_computer', bbox={list(bbox)}"
+        )
+    observed = set(pd.DatetimeIndex(ds.time.values).date)
+    source_items = []
+    for item in items:
+        timestamp = (
+            item.datetime
+            or item.common_metadata.start_datetime
+            or item.common_metadata.end_datetime
+        )
+        if timestamp.date() in observed:
+            source_items.append({"id": item.id, "date": timestamp.date().isoformat()})
+    ds.attrs["evy"] = json.dumps(
+        {"source_items": sorted(source_items, key=lambda i: (i["date"], i["id"]))}
+    )
+    return _describe_modis(ds, provider, start_date, end_date)
+
+
+def _describe_modis(ds, provider, start_date, end_date):
+    ds.attrs["evy"] = json.dumps(
+        provenance(
+            **read_provenance(ds),
+            backend="local",
+            provider=provider,
+            source="modis",
+            products=["MOD13Q1.061", "MYD13Q1.061"],
+            start_date=start_date,
+            end_date=end_date,
+            raster_crs=str(ds.rio.crs),
+            observation_dates=pd.DatetimeIndex(ds.time.values)
+            .strftime("%Y-%m-%d")
+            .tolist(),
+        )
+    )
+    return ds
 
 
 def load_landcover(
@@ -204,7 +251,8 @@ def load_landcover(
     raster in the first intersecting tile's UTM CRS. WorldCover also supports
     native 10 m loading. Results cover the boundaries' bounding box and are
     lazy, allowing large native rasters to be exported one year at a time.
-    Metadata includes ``crop_class`` and ``landcover_source``.
+    WorldCover defaults to the fixed 2021 map. Metadata includes
+    ``crop_class``, ``landcover_source``, and the selected years.
     """
     if source not in ("worldcover", "esri"):
         raise ValueError("landcover source must be 'worldcover' or 'esri'")
@@ -268,7 +316,8 @@ def load_landcover(
             lc = lc.isel(year=0, drop=True)
         crop_class = 5
     else:
-        date_range = f"{year}-01-01/{year}-12-31" if year is not None else None
+        year = 2021 if year is None else year
+        date_range = f"{year}-01-01/{year}-12-31"
         items = _stac_search(["esa-worldcover"], bbox, date_range)
         if not items:
             raise EmptyStacResultError(
@@ -289,6 +338,18 @@ def load_landcover(
         lc = lc.assign_coords(x=ds_evi.x, y=ds_evi.y)
     lc = lc.rename("landcover")
     lc.attrs.update(crop_class=crop_class, landcover_source=source)
+    lc.attrs["evy"] = json.dumps(
+        provenance(
+            landcover_source=source,
+            landcover_years=[int(y) for y in years]
+            if source == "esri"
+            else [int(year)],
+            crop_class=crop_class,
+            landcover_version="v003"
+            if source == "esri"
+            else {2020: "v100", 2021: "v200"}.get(year, "unspecified"),
+        )
+    )
     return lc
 
 
@@ -325,7 +386,7 @@ def _esri_footprints(bbox):
 
 
 def _validate_provider(provider: str) -> None:
-    if provider not in ("planetary_computer", "earthdata", "laads"):
+    if provider not in PROVIDERS:
         raise ValueError(
             "provider must be 'planetary_computer', 'earthdata', or 'laads'"
         )

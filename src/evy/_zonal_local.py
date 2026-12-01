@@ -8,20 +8,21 @@ import pandas as pd
 import xarray as xr
 from exactextract import exact_extract
 
+from evy._provenance import read_provenance
 from evy._process import (
     prepare_evi,
     aggregate_temporal,
 )
 from evy.load import load_landcover, load_modis
+from evy._errors import NoDataError
+from evy._request import normalize_stats, validate_zones
 
 logger = logging.getLogger(__name__)
 
 # evy stat name -> exactextract stat name (only where they differ).
 _EXACTEXTRACT_STATS = {"std": "stdev"}
-# Memory for one block of time steps computed together. Larger blocks let
-# Dask download more files in parallel.
-# ponytail: fixed 1 GB budget; derive from available RAM if users hit limits.
-_BLOCK_BYTES = 1_000_000_000
+# Working raster bytes per block. Library buffers can raise actual peak RSS.
+_BLOCK_BYTES = 256 * 1024**2
 # Threads for computing blocks. The work is mostly waiting on downloads, but
 # too many requests trigger server throttling (Rwanda ADM2, 1 year: 8 threads
 # finished in 40 s; 32 threads had not finished after 4 min).
@@ -77,6 +78,8 @@ def _extract_zonal(
     boundaries: gpd.GeoDataFrame,
     stats: str | list[str],
     zone_col: str,
+    *,
+    input_bytes_per_step: int,
 ) -> pd.DataFrame:
     """Extract zonal statistics for each timestep.
 
@@ -110,7 +113,7 @@ def _extract_zonal(
     # downloads and the median, so cost would grow with zones x time steps.
     # Steps are computed in blocks so their files download in parallel.
     n_steps = evi.sizes["time"]
-    step_bytes = evi.nbytes // max(n_steps, 1)
+    step_bytes = evi.nbytes // max(n_steps, 1) + input_bytes_per_step
     block = max(1, _BLOCK_BYTES // max(step_bytes, 1))
 
     threads = dask.config.get("num_workers", None) or _IO_THREADS
@@ -179,13 +182,50 @@ def compute_zonal_stats(
         Columns ``date``, ``zone_col``, one column per stat (``mean``,
         ``std``, ...), and optionally ``geometry``.
     """
-    stats = [stats] if isinstance(stats, str) else list(stats)
+    validate_zones(boundaries, zone_col)
+    stats = list(normalize_stats(stats))
+    if not isinstance(ds_evi, xr.Dataset):
+        raise TypeError("ds_evi must be an xarray.Dataset with evi_raw and qa")
+    if not {"evi_raw", "qa"}.issubset(ds_evi.data_vars):
+        raise ValueError("ds_evi must contain evi_raw and qa variables")
+    if any(set(ds_evi[name].dims) != {"time", "y", "x"} for name in ("evi_raw", "qa")):
+        raise ValueError("evi_raw and qa must have dimensions (time, y, x)")
+    if ds_evi.sizes["time"] == 0:
+        raise NoDataError("No observations in ds_evi")
+    if ds_evi.rio.crs is None:
+        raise ValueError("ds_evi must have a raster CRS")
     evi = prepare_evi(ds_evi, land_cover)
+    metadata = read_provenance(evi)
+    dates = pd.DatetimeIndex(evi.time.values)
+    periods = {"ME": "M", "QE": "Q", "YE": "Y"}
+    labels = dates.to_period(periods[freq]).start_time if freq in periods else dates
+    metadata["observations_by_period"] = {
+        date.strftime("%Y-%m-%d"): int(count)
+        for date, count in labels.value_counts(sort=False).items()
+    }
+    # Budget raw EVI, QA and the processed pixels that feed the temporal median.
+    input_bytes_per_step = (
+        (ds_evi.evi_raw.nbytes + ds_evi.qa.nbytes + evi.nbytes)
+        // len(dates)
+        * max(metadata["observations_by_period"].values())
+    )
     evi = aggregate_temporal(evi, freq)
 
     logger.info("Extracting zonal statistics...")
-    df = _extract_zonal(evi, boundaries, stats, zone_col)
-    return _normalize_output(df, zone_col, stats, include_geometry, boundaries.crs)
+    df = _extract_zonal(
+        evi, boundaries, stats, zone_col, input_bytes_per_step=input_bytes_per_step
+    )
+    result = _normalize_output(df, zone_col, stats, include_geometry, boundaries.crs)
+    result.attrs["evy"] = {
+        **metadata,
+        "frequency": freq,
+        "temporal_aggregation": "none" if freq == "Original" else "median",
+        "spatial_statistics": stats,
+        "spatial_weighting": "exactextract fractional pixel coverage",
+        "zone_col": zone_col,
+        "geometry_crs": str(boundaries.crs),
+    }
+    return result
 
 
 def _zonal_stats_local(
