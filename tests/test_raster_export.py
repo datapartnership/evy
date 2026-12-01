@@ -36,6 +36,18 @@ def test_annual_crop_mask_matches_observation_year():
         apply_cropland_mask(evi, lc.sel(year=[2022]))
 
 
+@pytest.mark.parametrize("mismatch", ["CRS", "grid"])
+def test_cropland_mask_rejects_a_different_grid(mismatch):
+    evi = raster(np.ones((2, 2)))
+    cover = raster(np.full((2, 2), 40))
+    if mismatch == "CRS":
+        cover = cover.rio.write_crs(3857)
+    else:
+        cover = cover.assign_coords(x=[5, 25])
+    with pytest.raises(ValueError, match=mismatch):
+        apply_cropland_mask(evi, cover)
+
+
 def test_prepare_evi_quality_scale_and_static_worldcover():
     raw = raster([[[5000, 12000], [3000, 4000]]], time=pd.to_datetime(["2023-01-01"]))
     qa = xr.zeros_like(raw)

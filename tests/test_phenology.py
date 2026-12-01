@@ -4,7 +4,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from evy.phenology import calculate_phenology, filter_growing_season, get_growing_season
+from evy.phenology import (
+    calculate_phenology,
+    detect_growing_seasons,
+    extract_phenology,
+    filter_growing_season,
+    get_growing_season,
+)
 
 
 def _seasonal(peak_month: int) -> pd.DataFrame:
@@ -51,3 +57,40 @@ def test_filter_growing_season_wraps_and_labels_start_year():
 def test_filter_growing_season_empty_when_no_match():
     df = pd.DataFrame({"date": pd.to_datetime(["2022-07-01"])})
     assert filter_growing_season(df, start_month=1, end_month=3).empty
+
+
+def test_first_season_uses_its_own_peak():
+    result = extract_phenology(
+        np.array([0, 0.5, 0.3, 0.05, 0.8, 1.0, 0.05]), np.arange(1, 8)
+    )
+    assert (result["sos"], result["mos"], result["eos"]) == (2, 2, 4)
+
+
+@pytest.mark.parametrize("values", [[np.nan] * 12, [0.1, 0.3]])
+def test_climatology_requires_enough_observed_months(values):
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=len(values), freq="MS"),
+            "mean": values,
+        }
+    )
+    with pytest.raises(ValueError, match="three observed months"):
+        calculate_phenology(frame)
+
+
+def test_dated_detection_returns_two_seasons_including_new_year():
+    dates = pd.date_range("2022-11-01", periods=35, freq="8D")
+    i = np.arange(len(dates))
+    values = (
+        0.15
+        + 0.3 * np.exp(-(((i - 8) / 3) ** 2))
+        + 0.6 * np.exp(-(((i - 23) / 3) ** 2))
+    )
+    data = pd.DataFrame({"date": dates, "mean": values})
+    seasons = detect_growing_seasons(data)
+    assert seasons.mos.tolist() == [dates[8], dates[23]]
+    assert seasons.sos.iloc[0].year == 2022
+    assert seasons.eos.iloc[0].year == 2023
+    assert (seasons.sos < seasons.mos).all()
+    assert (seasons.mos < seasons.eos).all()
+    assert detect_growing_seasons(data.iloc[:2]).empty

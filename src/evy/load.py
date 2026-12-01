@@ -4,6 +4,7 @@ import logging
 from datetime import datetime, timezone
 
 import requests
+import pandas as pd
 import pystac
 from shapely.geometry import shape
 
@@ -194,6 +195,21 @@ def load_modis(
             f"No MODIS composites start within {start_date}/{end_date} "
             f"for provider='planetary_computer', bbox={list(bbox)}"
         )
+    observed = set(pd.DatetimeIndex(ds.time.values).date)
+    source_items = []
+    for item in items:
+        timestamp = (
+            item.datetime
+            or item.common_metadata.start_datetime
+            or item.common_metadata.end_datetime
+        )
+        if timestamp.date() in observed:
+            source_items.append({"id": item.id, "date": timestamp.date().isoformat()})
+    ds.attrs["evy"] = {
+        "source_items": sorted(
+            source_items, key=lambda item: (item["date"], item["id"])
+        )
+    }
     return _describe_modis(ds, provider, start_date, end_date)
 
 
@@ -207,6 +223,9 @@ def _describe_modis(ds, provider, start_date, end_date):
         start_date=start_date,
         end_date=end_date,
         raster_crs=str(ds.rio.crs),
+        observation_dates=pd.DatetimeIndex(ds.time.values)
+        .strftime("%Y-%m-%d")
+        .tolist(),
     )
     return ds
 

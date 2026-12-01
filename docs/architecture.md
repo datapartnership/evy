@@ -57,9 +57,9 @@ to the fixed 2021 map. Annual Esri maps are selected by each observation's year.
 The crop mask is applied before temporal aggregation.
 
 `_zonal_local.py` computes blocks before passing raster slices to exactextract.
-This avoids repeating lazy downloads for each zone. The output block target is
-not a peak-memory limit because temporal aggregation also needs its input and
-intermediate arrays. The [data-access guide](data-access.md#size-local-jobs)
+This avoids repeating lazy downloads for each zone. The block estimate includes
+raw EVI, QA, and processed inputs to the temporal median. Library buffers and
+periods too large for one block can raise peak memory. The [data-access guide](data-access.md#size-local-jobs)
 explains how callers can split work.
 
 ## GEE execution

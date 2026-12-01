@@ -276,9 +276,14 @@ def _execute_gee(request: ZonalRequest, *, drive_folder: str | None = None):
         f"({start_date} to {end_date})"
     )
 
-    boundaries_with_id = boundaries.copy()
+    remote_zone_col = "_evy_zone" if zone_col == "geo" else zone_col
+    boundaries_with_id = boundaries[[zone_col, boundaries.geometry.name]].copy()
+    if boundaries_with_id.geometry.name != "geometry":
+        boundaries_with_id = boundaries_with_id.rename_geometry("geometry")
     boundaries_with_id["_evy_boundary_id"] = range(len(boundaries_with_id))
-    features = _gdf_to_ee_feature_collection(boundaries_with_id)
+    remote_boundaries = boundaries_with_id.rename(columns={zone_col: remote_zone_col})
+    tolerance = min(scale / 2, 100)
+    features = _gdf_to_ee_feature_collection(remote_boundaries, tolerance=tolerance)
     region = features.geometry()
 
     # GEE end dates are exclusive; add one day so end_date is included,
@@ -297,7 +302,11 @@ def _execute_gee(request: ZonalRequest, *, drive_folder: str | None = None):
         # Apply the output contract server-side, so the file on Drive has the
         # same columns as the returned DataFrame.
         cols = ["date", zone_col, *stats]
-        gee_cols = [_GEE_STAT_NAMES.get(c, c) for c in cols]
+        gee_cols = [
+            "date",
+            remote_zone_col,
+            *(_GEE_STAT_NAMES.get(s, s) for s in stats),
+        ]
         fc = fc.select(gee_cols, cols, False)
         return _export(fc, filename, drive_folder or "evy_exports", selectors=cols)
 
@@ -306,8 +315,8 @@ def _execute_gee(request: ZonalRequest, *, drive_folder: str | None = None):
         ic = _prepare_gee_collection(
             source, batch_start, batch_end, region, mask_cropland, freq
         )
-        for offset in range(0, len(boundaries_with_id), _GEE_ZONE_BATCH_SIZE):
-            zone_batch = boundaries_with_id.iloc[offset : offset + _GEE_ZONE_BATCH_SIZE]
+        for offset in range(0, len(remote_boundaries), _GEE_ZONE_BATCH_SIZE):
+            zone_batch = remote_boundaries.iloc[offset : offset + _GEE_ZONE_BATCH_SIZE]
             logger.info(
                 "Fetching Earth Engine batch %s to %s, zones %d-%d",
                 batch_start,
@@ -315,13 +324,17 @@ def _execute_gee(request: ZonalRequest, *, drive_folder: str | None = None):
                 offset + 1,
                 offset + len(zone_batch),
             )
-            batch_features = _gdf_to_ee_feature_collection(zone_batch)
+            batch_features = _gdf_to_ee_feature_collection(
+                zone_batch, tolerance=tolerance
+            )
             frames.append(
                 fc_to_dataframe(
                     _compute_zonal_stats(ic, batch_features, reducer, scale)
                 )
             )
-    df = pd.concat(frames, ignore_index=True)
+    df = pd.concat(frames, ignore_index=True).rename(
+        columns={remote_zone_col: zone_col}
+    )
     if include_geometry:
         df = _join_geometries(df, boundaries_with_id)
     result = _to_output_contract(df, zone_col, stats, include_geometry)
@@ -347,6 +360,7 @@ def _execute_gee(request: ZonalRequest, *, drive_folder: str | None = None):
         spatial_statistics=stats,
         spatial_weighting="Earth Engine reduceRegions reducer weighting",
         scale=scale,
+        boundary_simplification_projected_m=tolerance,
         zone_col=zone_col,
         geometry_crs=str(boundaries.crs),
     )
@@ -387,13 +401,10 @@ def _join_geometries(df: pd.DataFrame, gdf: gpd.GeoDataFrame) -> gpd.GeoDataFram
     """
     join_key = "_evy_boundary_id"
 
-    # Ensure the join key exists in both dataframes
+    if df.empty:
+        return gpd.GeoDataFrame(df, geometry=gpd.GeoSeries(crs=gdf.crs))
     if join_key not in df.columns:
-        logger.warning(
-            f"Join key '{join_key}' not found in results. "
-            "Cannot join geometries. Returning DataFrame without geometry."
-        )
-        return gpd.GeoDataFrame(df, geometry=None, crs=gdf.crs)
+        raise RuntimeError("Earth Engine results are missing boundary identifiers")
 
     if join_key not in gdf.columns:
         # Add boundary ID to the original GeoDataFrame
@@ -401,7 +412,7 @@ def _join_geometries(df: pd.DataFrame, gdf: gpd.GeoDataFrame) -> gpd.GeoDataFram
         gdf[join_key] = range(len(gdf))
 
     # Create geometry lookup from original boundaries
-    geom_lookup = gdf.set_index(join_key)["geometry"]
+    geom_lookup = gdf.set_index(join_key).geometry
 
     # Join geometries using the boundary ID
     return gpd.GeoDataFrame(
@@ -423,7 +434,9 @@ def _build_reducer(stats: list[str]):
         "count": ee.Reducer.count(),
     }
 
-    selected_reducers = [reducer_map[s] for s in stats]
+    unweighted = {"min", "max", "count"}
+    ordered = sorted(stats, key=lambda name: name in unweighted)
+    selected_reducers = [reducer_map[s] for s in ordered]
     return reduce(lambda a, b: a.combine(b, sharedInputs=True), selected_reducers)
 
 

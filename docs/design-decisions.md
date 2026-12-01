@@ -42,6 +42,15 @@ The default temporal frequency for ``zonal_stats`` is monthly (`"ME"`). The outp
 
 ## TIMESAT-style phenology
 
+Use `detect_growing_seasons` on the original-cadence EVI series for one zone
+to analyze individual years. Give it observations before and after the
+reporting window so it can follow cycles across New Year. It smooths each
+continuous run, finds distinct peaks, and measures green-up and green-down
+against the trough on each side of the peak. The defaults require a peak
+prominence of 0.05 EVI and a 60-day separation between peaks. A gap over 40
+days breaks the series. Treat these settings as starting points and validate
+them against the vegetation and observation cadence of your study.
+
 evy's phenology module implements a lightweight version of the TIMESAT preprocessing-and-extraction pipeline: outlier removal against a rolling median, Savitzky-Golay smoothing, and amplitude-threshold detection of the start, middle, and end of the growing season. `calculate_phenology` first averages observations by calendar month across years. It rotates that monthly cycle to start at its minimum, then smooths and detects the first season after the minimum. It does not select the largest of multiple seasons or estimate separate seasons for each year. The implementation is a Python port of the algorithmic ideas, not a bit-exact reproduction of the TIMESAT software. For papers that require strict TIMESAT reproducibility, use the original Fortran TIMESAT software and cite it directly.
 
 *Primary source: [Jönsson & Eklundh (2004), “TIMESAT — a program for analyzing time-series of satellite sensor data”](https://doi.org/10.1016/j.compag.2004.05.006).*
@@ -53,6 +62,11 @@ Zonal-statistics calls accept boundaries with a declared CRS and return geometry
 in that input CRS when `include_geometry=True`. Local extraction reprojects
 boundaries to the raster grid internally, then reprojects returned geometry back.
 
+Earth Engine simplifies boundaries before sending them for computation. The
+Web Mercator tolerance is half the requested analysis scale, capped at 100
+projected meters. Returned geometries are the input geometries. The applied
+tolerance is recorded in the result metadata.
+
 Raster loaders and GeoTIFF exports retain their raster grid and CRS. MODIS uses
 its native grid. Native Esri land-cover loading uses the first intersecting
 tile's UTM CRS. `evy.CRS` is a convenience constant for EPSG:4326, not a guarantee
@@ -63,5 +77,7 @@ that every output uses that CRS.
 Results carry processing metadata under `attrs["evy"]`. Preserve that record
 with the output when reporting results. It identifies the provider, mask
 selection, temporal aggregation, and processing version. GeoTIFF exports retain
-the record as a JSON `evy_provenance` tag. Identical table schemas do not imply
-identical masks, coverage, or pixel weighting across backends.
+the record as a JSON `evy_provenance` tag. Local MODIS results also record the
+selected source IDs and dates. Local zonal tables record the number of source
+observation times feeding each period before pixel masking. Results can differ
+across backends in masks, coverage, and pixel weighting.

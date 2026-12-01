@@ -54,6 +54,7 @@ def fake_zonal_df() -> pd.DataFrame:
 def fake_stac_item():
     """A MagicMock standing in for a STAC item."""
     item = MagicMock()
-    item.datetime = pd.Timestamp("2023-06-15", tz="UTC").to_pydatetime()
+    item.id = "modis-test-20230101"
+    item.datetime = pd.Timestamp("2023-01-01", tz="UTC").to_pydatetime()
     item.bbox = [0.0, 0.0, 2.0, 1.0]
     return item

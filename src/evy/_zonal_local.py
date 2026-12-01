@@ -20,8 +20,8 @@ logger = logging.getLogger(__name__)
 
 # evy stat name -> exactextract stat name (only where they differ).
 _EXACTEXTRACT_STATS = {"std": "stdev"}
-# Retained output bytes per block; temporal-median inputs can require more RAM.
-_BLOCK_BYTES = 1_000_000_000
+# Working raster bytes per block. Library buffers can raise actual peak RSS.
+_BLOCK_BYTES = 256 * 1024**2
 # Threads for computing blocks. The work is mostly waiting on downloads, but
 # too many requests trigger server throttling (Rwanda ADM2, 1 year: 8 threads
 # finished in 40 s; 32 threads had not finished after 4 min).
@@ -77,6 +77,8 @@ def _extract_zonal(
     boundaries: gpd.GeoDataFrame,
     stats: str | list[str],
     zone_col: str,
+    *,
+    input_bytes_per_step: int,
 ) -> pd.DataFrame:
     """Extract zonal statistics for each timestep.
 
@@ -110,7 +112,7 @@ def _extract_zonal(
     # downloads and the median, so cost would grow with zones x time steps.
     # Steps are computed in blocks so their files download in parallel.
     n_steps = evi.sizes["time"]
-    step_bytes = evi.nbytes // max(n_steps, 1)
+    step_bytes = evi.nbytes // max(n_steps, 1) + input_bytes_per_step
     block = max(1, _BLOCK_BYTES // max(step_bytes, 1))
 
     threads = dask.config.get("num_workers", None) or _IO_THREADS
@@ -193,10 +195,25 @@ def compute_zonal_stats(
         raise ValueError("ds_evi must have a raster CRS")
     evi = prepare_evi(ds_evi, land_cover)
     metadata = dict(evi.attrs["evy"])
+    dates = pd.DatetimeIndex(evi.time.values)
+    periods = {"ME": "M", "QE": "Q", "YE": "Y"}
+    labels = dates.to_period(periods[freq]).start_time if freq in periods else dates
+    metadata["observations_by_period"] = {
+        date.strftime("%Y-%m-%d"): int(count)
+        for date, count in labels.value_counts(sort=False).items()
+    }
+    # Budget raw EVI, QA and the processed pixels that feed the temporal median.
+    input_bytes_per_step = (
+        (ds_evi.evi_raw.nbytes + ds_evi.qa.nbytes + evi.nbytes)
+        // len(dates)
+        * max(metadata["observations_by_period"].values())
+    )
     evi = aggregate_temporal(evi, freq)
 
     logger.info("Extracting zonal statistics...")
-    df = _extract_zonal(evi, boundaries, stats, zone_col)
+    df = _extract_zonal(
+        evi, boundaries, stats, zone_col, input_bytes_per_step=input_bytes_per_step
+    )
     result = _normalize_output(df, zone_col, stats, include_geometry, boundaries.crs)
     result.attrs["evy"] = {
         **metadata,

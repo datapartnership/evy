@@ -2,6 +2,7 @@
 
 import logging
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Union
 
 import geopandas as gpd
@@ -98,9 +99,15 @@ def get_boundaries(
 
     if use_cache and cache_file.exists():
         logger.info(f"Loading boundaries from disk cache: {cache_file}")
-        gdf = gpd.read_file(cache_file)
-        _MEMORY_CACHE[cache_key] = gdf
-        return gdf.copy()
+        try:
+            gdf = gpd.read_file(cache_file)
+        except (OSError, RuntimeError, ValueError):
+            logger.warning(
+                "Could not read cached boundaries for %s. Fetching again.", iso3
+            )
+        else:
+            _MEMORY_CACHE[cache_key] = gdf
+            return gdf.copy()
 
     logger.info(f"Fetching {iso3} ADM{admin_level} from GeoBoundaries API")
 
@@ -133,7 +140,10 @@ def get_boundaries(
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     _warn_legacy_cache_once()
     logger.info(f"Caching boundaries to: {cache_file}")
-    gdf.to_file(cache_file, driver="GeoJSON")
+    with TemporaryDirectory(dir=CACHE_DIR) as staging:
+        temporary = Path(staging) / cache_file.name
+        gdf.to_file(temporary, driver="GeoJSON")
+        temporary.replace(cache_file)
     _MEMORY_CACHE[cache_key] = gdf
 
     # Return a copy so callers who add columns do not change the cached object.
@@ -228,7 +238,7 @@ def _ensure_crs(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     return gdf
 
 
-def _gdf_to_ee_feature_collection(gdf: gpd.GeoDataFrame):
+def _gdf_to_ee_feature_collection(gdf: gpd.GeoDataFrame, *, tolerance: float):
     """
     Convert GeoDataFrame to Earth Engine FeatureCollection.
 
@@ -247,16 +257,8 @@ def _gdf_to_ee_feature_collection(gdf: gpd.GeoDataFrame):
         gdf = gdf.copy()
         gdf["_evy_boundary_id"] = range(len(gdf))
 
-    # Simplify geometries to reduce computation graph size
-    # This prevents "Request payload size exceeds 10MB" errors when boundaries
-    # have high coordinate density (e.g., complex coastlines, detailed admin boundaries)
-    # Tolerance of 0.001 degrees ≈ 111m at the equator: below one MODIS pixel
-    # (250m), so edge effects are small. For Sentinel-2 (10m) it can move
-    # boundary pixels in or out of a zone; that matters mainly for small zones.
-    # ponytail: fixed tolerance; make it depend on `scale` if S2 edge accuracy matters.
-    simplified = gdf.copy()
-    simplified["geometry"] = simplified.geometry.simplify(
-        tolerance=0.001, preserve_topology=True
-    )
-
-    return geemap.geopandas_to_ee(simplified)
+    # Web Mercator stretches distances at high latitudes, so the budget is
+    # conservative there.
+    projected = gdf.to_crs(3857)
+    simplified = projected.set_geometry(projected.geometry.simplify(tolerance))
+    return geemap.geopandas_to_ee(simplified.to_crs(4326))

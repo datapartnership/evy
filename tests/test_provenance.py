@@ -37,12 +37,14 @@ def _raw():
     ).rio.write_crs(4326)
 
 
-def test_pc_overlapping_composite_raises_shared_no_data_error(small_boundaries):
+def test_pc_overlapping_composite_raises_shared_no_data_error(
+    small_boundaries, fake_stac_item
+):
     raw = _raw().rename(
         {"evi_raw": "250m_16_days_EVI", "qa": "250m_16_days_pixel_reliability"}
     )
     with (
-        patch("evy.load._stac_search", return_value=[object()]),
+        patch("evy.load._stac_search", return_value=[fake_stac_item]),
         patch("evy.load.odc_stac.load", return_value=raw),
     ):
         with pytest.raises(NoDataError, match="2023-01-02/2023-01-03"):
@@ -55,12 +57,14 @@ def test_pc_overlapping_composite_raises_shared_no_data_error(small_boundaries):
     assert issubclass(EmptyStacResultError, RuntimeError)
 
 
-def test_loader_processing_and_geotiff_retain_provenance(small_boundaries, tmp_path):
+def test_loader_processing_and_geotiff_retain_provenance(
+    small_boundaries, tmp_path, fake_stac_item
+):
     raw = _raw().rename(
         {"evi_raw": "250m_16_days_EVI", "qa": "250m_16_days_pixel_reliability"}
     )
     with (
-        patch("evy.load._stac_search", return_value=[object()]),
+        patch("evy.load._stac_search", return_value=[fake_stac_item]),
         patch("evy.load.odc_stac.load", return_value=raw),
     ):
         data = load_evi(
@@ -72,6 +76,8 @@ def test_loader_processing_and_geotiff_retain_provenance(small_boundaries, tmp_p
         )
     metadata = data.attrs["evy"]
     assert metadata["provider"] == "planetary_computer"
+    assert metadata["source_items"] == [{"id": fake_stac_item.id, "date": "2023-01-01"}]
+    assert metadata["observation_dates"] == ["2023-01-01"]
     assert metadata["scale_factor"] == 0.0001
     assert metadata["mask_cropland"] is False
     assert metadata["temporal_aggregation"] == "none"
@@ -113,7 +119,7 @@ def test_low_level_rejects_empty_observations(small_boundaries):
 
 @pytest.mark.parametrize("include_geometry", [False, True])
 def test_real_statistics_cache_retains_provenance_and_column_order(
-    small_boundaries, tmp_path, include_geometry
+    small_boundaries, tmp_path, include_geometry, fake_stac_item
 ):
     raw = _raw().rename(
         {"evi_raw": "250m_16_days_EVI", "qa": "250m_16_days_pixel_reliability"}
@@ -128,7 +134,7 @@ def test_real_statistics_cache_retains_provenance_and_column_order(
         cache_dir=tmp_path,
     )
     with (
-        patch("evy.load._stac_search", return_value=[object()]) as search,
+        patch("evy.load._stac_search", return_value=[fake_stac_item]) as search,
         patch("evy.load.odc_stac.load", return_value=raw),
     ):
         first = cached_zonal_stats(small_boundaries, stats=["mean", "std"], **options)
@@ -142,14 +148,22 @@ def test_real_statistics_cache_retains_provenance_and_column_order(
         "spatial_statistics": ["std", "mean"],
     }
     assert second.attrs["evy"]["provider"] == "planetary_computer"
+    assert second.attrs["evy"]["observations_by_period"] == {"2023-01-01": 1}
 
 
-def test_gee_geometry_uses_execution_ids_and_retains_provenance(small_boundaries):
-    boundaries = small_boundaries.assign(_evy_boundary_id=[100, 200])
+@pytest.mark.parametrize("zone_col", ["shapeName", "geo"])
+def test_gee_geometry_uses_execution_ids_and_retains_provenance(
+    small_boundaries, zone_col
+):
+    boundaries = small_boundaries.assign(_evy_boundary_id=[100, 200]).rename_geometry(
+        "shape"
+    )
+    boundaries = boundaries.rename(columns={"shapeName": zone_col})
+    remote_zone_col = "_evy_zone" if zone_col == "geo" else zone_col
     raw_result = pd.DataFrame(
         {
             "date": pd.to_datetime(["2023-01-01"] * 2),
-            "shapeName": ["zone_a", "zone_b"],
+            remote_zone_col: ["zone_a", "zone_b"],
             "_evy_boundary_id": [0, 1],
             "mean": [0.5, 0.3],
         }
@@ -164,13 +178,14 @@ def test_gee_geometry_uses_execution_ids_and_retains_provenance(small_boundaries
     ):
         result = zonal_stats(
             boundaries,
-            zone_col="shapeName",
+            zone_col=zone_col,
             backend="gee",
             start_date="2023-01-01",
             end_date="2023-01-31",
             include_geometry=True,
         )
     assert result.geometry.equals(boundaries.geometry)
+    assert result[zone_col].tolist() == ["zone_a", "zone_b"]
     assert result.attrs["evy"]["provider"] == "gee"
     assert result.attrs["evy"]["landcover_source"] == "dynamic_world"
     assert boundaries["_evy_boundary_id"].tolist() == [100, 200]

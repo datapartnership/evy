@@ -162,6 +162,9 @@ split large regions and date ranges to keep memory and downloads manageable.
 ```{autodoc2-object} evy.phenology.calculate_phenology
 ```
 
+```{autodoc2-object} evy.phenology.detect_growing_seasons
+```
+
 ```{autodoc2-object} evy.phenology.extract_phenology
 ```
 

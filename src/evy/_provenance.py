@@ -3,7 +3,7 @@
 from importlib.metadata import PackageNotFoundError, version
 
 
-PROCESSING_VERSION = "1"
+PROCESSING_VERSION = "2"
 
 
 def provenance(**fields) -> dict:

@@ -77,6 +77,13 @@ def apply_cropland_mask(evi: xr.DataArray, land_cover: xr.DataArray) -> xr.DataA
     xr.DataArray
         EVI values with non-cropland pixels set to NaN.
     """
+    if evi.rio.crs is None or evi.rio.crs != land_cover.rio.crs:
+        raise ValueError("Land cover and EVI must have the same declared CRS")
+    if set(land_cover.dims) not in ({"x", "y"}, {"year", "x", "y"}) or any(
+        not evi.get_index(axis).equals(land_cover.get_index(axis))
+        for axis in ("x", "y")
+    ):
+        raise ValueError("Land cover must match the EVI grid on x and y")
     if "year" in land_cover.dims:
         years = evi.time.dt.year
         missing = set(years.values) - set(land_cover.year.values)

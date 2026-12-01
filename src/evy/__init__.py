@@ -14,6 +14,7 @@ from evy.export import export_geotiff
 
 from evy.phenology import (
     calculate_phenology,
+    detect_growing_seasons,
     extract_phenology,
     filter_growing_season,
     get_growing_season,
@@ -60,6 +61,7 @@ __all__ = [
     "check_task_status",
     # Phenology functions
     "calculate_phenology",
+    "detect_growing_seasons",
     "extract_phenology",
     "preprocess_series",
     "get_growing_season",

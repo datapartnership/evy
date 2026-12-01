@@ -1,5 +1,7 @@
 """Both backends must return the same output shape (the evy output contract)."""
 
+import os
+
 import geopandas as gpd
 import numpy as np
 import pandas as pd
@@ -162,15 +164,11 @@ def test_local_block_size_does_not_change_results(small_boundaries, monkeypatch)
     import evy._zonal_local as zl
 
     ds = _synthetic_modis([5000, 3000, 6000]).chunk({"time": 1})
-    one_block = compute_zonal_stats(
-        ds, small_boundaries, zone_col="shapeName", freq="Original"
-    )
+    one_block = compute_zonal_stats(ds, small_boundaries, zone_col="shapeName")
     monkeypatch.setattr(zl, "_BLOCK_BYTES", 1)  # forces one time step per block
-    many_blocks = compute_zonal_stats(
-        ds, small_boundaries, zone_col="shapeName", freq="Original"
-    )
+    many_blocks = compute_zonal_stats(ds, small_boundaries, zone_col="shapeName")
     pd.testing.assert_frame_equal(one_block, many_blocks)
-    assert len(one_block) == 3 * len(small_boundaries)
+    assert len(one_block) == 2 * len(small_boundaries)
 
 
 def test_gee_batches_do_not_split_aggregate_periods():
@@ -217,3 +215,40 @@ def test_local_masks_each_observation_before_aggregation(small_boundaries):
     lc.attrs["crop_class"] = 5
     out = compute_zonal_stats(ds, small_boundaries, zone_col="shapeName", land_cover=lc)
     assert np.allclose(out.loc[out.date == "2023-01-01", "mean"], 0.4)
+
+
+@pytest.mark.live
+@pytest.mark.skipif(os.getenv("EVY_TEST_GEE") != "1", reason="requires Earth Engine")
+def test_gee_mixed_reducers_keep_requested_column_order(monkeypatch, small_boundaries):
+    import ee
+    from evy import authenticate
+
+    authenticate(force=True)
+    image = (
+        ee.Image.constant(0.4)
+        .rename("EVI")
+        .set("system:time_start", ee.Date("2023-01-01").millis())
+    )
+    monkeypatch.setattr(
+        "evy.zonal._prepare_gee_collection",
+        lambda *args: ee.ImageCollection.fromImages([image]),
+    )
+    zones = small_boundaries.rename(columns={"shapeName": "geo"}).rename_geometry(
+        "shape"
+    )
+    result = zonal_stats(
+        zones,
+        zone_col="geo",
+        backend="gee",
+        freq="Original",
+        start_date="2023-01-01",
+        end_date="2023-01-01",
+        mask_cropland=False,
+        stats=["count", "mean"],
+        include_geometry=True,
+        scale=5000,
+    )
+    assert list(result.columns) == ["date", "geo", "count", "mean", "geometry"]
+    assert set(result.geo) == {"zone_a", "zone_b"}
+    assert (result["count"] > 0).all()
+    np.testing.assert_allclose(result["mean"], 0.4)

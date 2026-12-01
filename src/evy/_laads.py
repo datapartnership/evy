@@ -16,7 +16,7 @@ from rasterio.transform import from_origin
 import requests
 import xarray as xr
 
-from evy._earthdata import _CRS, _FILENAME, _TILE_SIZE, _find_modis_tiles
+from evy._earthdata import _CRS, _FILENAME, _TILE_SIZE, _find_modis_tiles, _mosaic_tiles
 from evy.cache import _cache_base
 from evy._errors import NoDataError
 
@@ -140,6 +140,7 @@ def load_modis_laads(boundaries, start_date, end_date):
     pixel = _TILE_SIZE / _PIXELS
     xmin, ymin, xmax, ymax = bounds
     by_date = {}
+    source_items = []
     for name, date, _ in sorted(selected.values(), key=lambda item: item[0]):
         match = _FILENAME.fullmatch(name)
         h, v = int(match[3][1:3]), int(match[3][4:6])
@@ -176,14 +177,11 @@ def load_modis_laads(boundaries, start_date, end_date):
             )
         )
         by_date.setdefault(date, []).append(tile)
+        source_items.append({"id": name, "date": date.date().isoformat()})
     if not by_date:
         raise NoDataError(
             "NASA MODIS tiles do not intersect the requested bounding box"
         )
-    mosaics = [
-        xr.combine_by_coords(tiles, combine_attrs="override", join="outer")
-        for _, tiles in sorted(by_date.items())
-    ]
-    return (
-        xr.concat(mosaics, dim="time", join="outer").sortby("time").rio.write_crs(_CRS)
-    )
+    ds = _mosaic_tiles(by_date)
+    ds.attrs["evy"] = {"source_items": source_items}
+    return ds
