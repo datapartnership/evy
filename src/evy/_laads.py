@@ -1,5 +1,6 @@
 """Lazy MODIS EVI/QA windows from NASA LAADS OPeNDAP."""
 
+import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import BoundedSemaphore, Lock
@@ -183,5 +184,5 @@ def load_modis_laads(boundaries, start_date, end_date):
             "NASA MODIS tiles do not intersect the requested bounding box"
         )
     ds = _mosaic_tiles(by_date)
-    ds.attrs["evy"] = {"source_items": source_items}
+    ds.attrs["evy"] = json.dumps({"source_items": source_items})
     return ds

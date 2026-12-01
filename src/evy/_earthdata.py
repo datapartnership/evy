@@ -1,5 +1,6 @@
 """Direct NASA MOD13Q1/MYD13Q1 downloads, normalized to the local pipeline."""
 
+import json
 from datetime import datetime
 from pathlib import Path
 import os
@@ -303,5 +304,5 @@ def load_modis_earthdata(boundaries, start_date, end_date):
         )
 
     ds = _mosaic_tiles(by_date)
-    ds.attrs["evy"] = {"source_items": source_items}
+    ds.attrs["evy"] = json.dumps({"source_items": source_items})
     return ds

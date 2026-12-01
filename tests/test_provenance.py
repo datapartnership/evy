@@ -74,7 +74,8 @@ def test_loader_processing_and_geotiff_retain_provenance(
             provider="planetary_computer",
             mask_cropland=False,
         )
-    metadata = data.attrs["evy"]
+    metadata = json.loads(data.attrs["evy"])
+    data.to_netcdf(tmp_path / "evi.nc")  # netCDF rejects dict attributes
     assert metadata["provider"] == "planetary_computer"
     assert metadata["source_items"] == [{"id": fake_stac_item.id, "date": "2023-01-01"}]
     assert metadata["observation_dates"] == ["2023-01-01"]
@@ -83,7 +84,7 @@ def test_loader_processing_and_geotiff_retain_provenance(
     assert metadata["temporal_aggregation"] == "none"
     path = export_geotiff(data, tmp_path)[0]
     with rasterio.open(path) as raster:
-        assert json.loads(raster.tags()["evy_provenance"]) == metadata
+        assert raster.tags()["evy_provenance"] == data.attrs["evy"]
 
 
 def test_worldcover_default_year_is_explicit_and_recorded(small_boundaries):
@@ -95,10 +96,11 @@ def test_worldcover_default_year_is_explicit_and_recorded(small_boundaries):
     ):
         cover = load_landcover(small_boundaries, raw)
     assert search.call_args.args[2] == "2021-01-01/2021-12-31"
-    assert cover.attrs["evy"]["landcover_years"] == [2021]
+    assert json.loads(cover.attrs["evy"])["landcover_years"] == [2021]
     data = prepare_evi(raw, cover)
-    assert data.attrs["evy"]["landcover_source"] == "worldcover"
-    assert data.attrs["evy"]["landcover_years"] == [2021]
+    metadata = json.loads(data.attrs["evy"])
+    assert metadata["landcover_source"] == "worldcover"
+    assert metadata["landcover_years"] == [2021]
 
 
 def test_low_level_result_has_method_metadata(small_boundaries):

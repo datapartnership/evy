@@ -1,5 +1,6 @@
 """JSON-compatible processing metadata shared by tables and rasters."""
 
+import json
 from importlib.metadata import PackageNotFoundError, version
 
 
@@ -17,3 +18,8 @@ def provenance(**fields) -> dict:
         "processing_version": PROCESSING_VERSION,
         "package_version": package_version,
     }
+
+
+def read_provenance(obj) -> dict:
+    """Read raster provenance, stored as JSON so netCDF can save it."""
+    return json.loads(obj.attrs.get("evy", "{}"))

@@ -1,7 +1,6 @@
 """GeoTIFF output for local raster data."""
 
 import os
-import json
 from pathlib import Path
 import tempfile
 
@@ -68,9 +67,7 @@ def export_geotiff(data: xr.DataArray, output_dir: str | Path) -> list[Path]:
         os.close(fd)
         try:
             tags = (
-                {"evy_provenance": json.dumps(layer.attrs["evy"], sort_keys=True)}
-                if "evy" in layer.attrs
-                else None
+                {"evy_provenance": layer.attrs["evy"]} if "evy" in layer.attrs else None
             )
             layer.transpose("y", "x").rio.to_raster(
                 temporary, compress="LZW", tags=tags

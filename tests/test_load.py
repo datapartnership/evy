@@ -60,6 +60,7 @@ def test_load_modis_passes_items_to_odc(
     fake_ds = MagicMock()
     fake_ds.rename.return_value = fake_ds
     fake_ds.sel.return_value = fake_ds
+    fake_ds.attrs = {}
     fake_ds.time.values = pd.to_datetime(["2023-01-01"]).values
     mock_odc_load.return_value = fake_ds
 

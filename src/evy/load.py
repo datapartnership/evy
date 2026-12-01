@@ -1,5 +1,6 @@
 """Data loading from STAC items via odc-stac."""
 
+import json
 import logging
 from datetime import datetime, timezone
 
@@ -22,7 +23,7 @@ from tenacity import (
 )
 
 from evy._errors import EmptyStacResultError
-from evy._provenance import provenance
+from evy._provenance import provenance, read_provenance
 from evy._request import PROVIDERS, validate_dates
 
 
@@ -205,27 +206,27 @@ def load_modis(
         )
         if timestamp.date() in observed:
             source_items.append({"id": item.id, "date": timestamp.date().isoformat()})
-    ds.attrs["evy"] = {
-        "source_items": sorted(
-            source_items, key=lambda item: (item["date"], item["id"])
-        )
-    }
+    ds.attrs["evy"] = json.dumps(
+        {"source_items": sorted(source_items, key=lambda i: (i["date"], i["id"]))}
+    )
     return _describe_modis(ds, provider, start_date, end_date)
 
 
 def _describe_modis(ds, provider, start_date, end_date):
-    ds.attrs["evy"] = provenance(
-        **ds.attrs.get("evy", {}),
-        backend="local",
-        provider=provider,
-        source="modis",
-        products=["MOD13Q1.061", "MYD13Q1.061"],
-        start_date=start_date,
-        end_date=end_date,
-        raster_crs=str(ds.rio.crs),
-        observation_dates=pd.DatetimeIndex(ds.time.values)
-        .strftime("%Y-%m-%d")
-        .tolist(),
+    ds.attrs["evy"] = json.dumps(
+        provenance(
+            **read_provenance(ds),
+            backend="local",
+            provider=provider,
+            source="modis",
+            products=["MOD13Q1.061", "MYD13Q1.061"],
+            start_date=start_date,
+            end_date=end_date,
+            raster_crs=str(ds.rio.crs),
+            observation_dates=pd.DatetimeIndex(ds.time.values)
+            .strftime("%Y-%m-%d")
+            .tolist(),
+        )
     )
     return ds
 
@@ -337,13 +338,17 @@ def load_landcover(
         lc = lc.assign_coords(x=ds_evi.x, y=ds_evi.y)
     lc = lc.rename("landcover")
     lc.attrs.update(crop_class=crop_class, landcover_source=source)
-    lc.attrs["evy"] = provenance(
-        landcover_source=source,
-        landcover_years=[int(y) for y in years] if source == "esri" else [int(year)],
-        crop_class=crop_class,
-        landcover_version="v003"
-        if source == "esri"
-        else {2020: "v100", 2021: "v200"}.get(year, "unspecified"),
+    lc.attrs["evy"] = json.dumps(
+        provenance(
+            landcover_source=source,
+            landcover_years=[int(y) for y in years]
+            if source == "esri"
+            else [int(year)],
+            crop_class=crop_class,
+            landcover_version="v003"
+            if source == "esri"
+            else {2020: "v100", 2021: "v200"}.get(year, "unspecified"),
+        )
     )
     return lc
 

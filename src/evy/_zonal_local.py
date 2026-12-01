@@ -8,6 +8,7 @@ import pandas as pd
 import xarray as xr
 from exactextract import exact_extract
 
+from evy._provenance import read_provenance
 from evy._process import (
     prepare_evi,
     aggregate_temporal,
@@ -194,7 +195,7 @@ def compute_zonal_stats(
     if ds_evi.rio.crs is None:
         raise ValueError("ds_evi must have a raster CRS")
     evi = prepare_evi(ds_evi, land_cover)
-    metadata = dict(evi.attrs["evy"])
+    metadata = read_provenance(evi)
     dates = pd.DatetimeIndex(evi.time.values)
     periods = {"ME": "M", "QE": "Q", "YE": "Y"}
     labels = dates.to_period(periods[freq]).start_time if freq in periods else dates
