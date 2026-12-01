@@ -130,3 +130,16 @@ def test_climatology_skips_only_the_sparse_zone():
     sparse = pd.DataFrame({"date": dates[:2], "mean": [0.1, 0.3], "zone": "sparse"})
     result = calculate_phenology(pd.concat([full, sparse]), group_col="zone")
     assert set(result.zone) == {"full"}
+
+
+def test_dated_detection_merges_a_mid_season_dip_into_one_season():
+    # One season whose canopy dips briefly, as in Karamoja in 2021.
+    dates = pd.date_range("2021-01-01", periods=60, freq="8D")
+    i = np.arange(len(dates))
+    values = (
+        0.15
+        + 0.08 * np.exp(-(((i - 18) / 2.5) ** 2))
+        + 0.4 * np.exp(-(((i - 29) / 4) ** 2))
+    )
+    seasons = detect_growing_seasons(pd.DataFrame({"date": dates, "mean": values}))
+    assert seasons.mos.tolist() == [dates[29]]

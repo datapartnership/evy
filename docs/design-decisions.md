@@ -55,12 +55,31 @@ reporting window so it can follow cycles across New Year. It smooths each
 continuous run, finds distinct peaks, and measures green-up and green-down
 against the trough on each side of the peak. The defaults require a peak
 prominence of 0.05 EVI and a 60-day separation between peaks. A gap over 40
-days breaks the series. Treat these settings as starting points and validate
-them against the vegetation and observation cadence of your study.
+days breaks the series.
+
+A cycle must also rise and fall by at least 35% of the series' smoothed EVI
+range, as in the MODIS MCD12Q2 product (Gray et al., 2022). A weaker cycle
+merges into its neighbours, so a brief mid-season dip does not split one
+season in two. MCD12Q2 also requires 0.1 EVI2 per pixel. evy keeps 0.05,
+because zone averages flatten the signal.
+
+`eos` with the default `threshold=0.2` marks dormancy, close to MCD12Q2's 15%
+level. In five years of Ugandan cropland it fell one to three months after
+the FEWS NET harvest window. Use `threshold=0.5` for mid-greendown, which
+MCD12Q2 reports as more stable. Neither date is a harvest date.
+
+Two detected cycles in a zone are not proof of two cropping seasons. They may
+be different fields with different calendars. Where one-season and two-season
+areas meet, run them separately with settings for each (TIMESAT advises the
+same). In bimodal Uganda the 35% rule also removed one weak second season.
+Lower `min_relative_amplitude` where seasons are weak but known to exist.
+Treat these settings as starting points and validate them against the
+vegetation and observation cadence of your study.
 
 evy's phenology module implements a lightweight version of the TIMESAT preprocessing-and-extraction pipeline: outlier removal against a rolling median, Savitzky-Golay smoothing, and amplitude-threshold detection of the start, middle, and end of the growing season. `calculate_phenology` first averages observations by calendar month across years. It rotates that monthly cycle to start at its minimum, then smooths and detects the first season after the minimum. It does not select the largest of multiple seasons or estimate separate seasons for each year. The implementation is a Python port of the algorithmic ideas, not a bit-exact reproduction of the TIMESAT software. For papers that require strict TIMESAT reproducibility, use the original Fortran TIMESAT software and cite it directly.
 
 *Primary source: [Jönsson & Eklundh (2004), “TIMESAT — a program for analyzing time-series of satellite sensor data”](https://doi.org/10.1016/j.compag.2004.05.006).*
+*Cycle rules and phenometric levels: [Gray, Sulla-Menashe & Friedl (2022), User Guide to Collection 6.1 MODIS Land Cover Dynamics (MCD12Q2)](https://lpdaac.usgs.gov/documents/1417/MCD12Q2_User_Guide_V61.pdf), §2.2–2.3 and §3.2. Uganda calendar: [FEWS NET Uganda seasonal calendar](https://fews.net/east-africa/uganda).*
 
 ## Coordinate reference system
 

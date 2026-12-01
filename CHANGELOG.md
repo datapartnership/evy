@@ -5,6 +5,9 @@
 ### Added
 
 - Shared validated requests for cached and uncached zonal statistics.
+- `detect_growing_seasons` for one row per growing season, including seasons that
+  cross New Year. Weak cycles (below 35% of the EVI range) merge into their
+  neighbours, following MODIS MCD12Q2.
 - `export_zonal_stats_to_drive` for GEE exports with a task-ID result.
 - `NoDataError` for empty observation selections across local providers.
 - Processing provenance on raster and tabular results, retained in GeoTIFF tags.

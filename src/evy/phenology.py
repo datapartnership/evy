@@ -380,6 +380,7 @@ def detect_growing_seasons(
     date_col: str = "date",
     threshold: float = 0.2,
     min_prominence: float = 0.05,
+    min_relative_amplitude: float = 0.35,
     min_separation_days: int = 60,
     max_gap_days: int = 40,
 ) -> pd.DataFrame:
@@ -399,9 +400,16 @@ def detect_growing_seasons(
         Columns holding the EVI values and their dates.
     threshold : float
         Fraction of each cycle's rise (or fall) that marks green-up
-        (or green-down), between 0 and 1.
+        (or green-down), between 0 and 1. The default 0.2 is near MCD12Q2's
+        15% greenup and dormancy: ``eos`` marks dormancy, usually after
+        harvest. Use 0.5 for mid-greenup and mid-greendown, which MCD12Q2
+        reports as more stable.
     min_prominence : float
         Smallest EVI rise and fall that counts as a season.
+    min_relative_amplitude : float
+        Smallest rise and fall as a fraction of the series' smoothed EVI
+        range, between 0 and 1. A weaker cycle merges into its neighbours.
+        The default 0.35 follows MODIS MCD12Q2 (Gray et al., 2022).
     min_separation_days : int
         Smallest gap between two season peaks.
     max_gap_days : int
@@ -420,6 +428,8 @@ def detect_growing_seasons(
     """
     if not 0 < threshold < 1 or not np.isfinite(min_prominence) or min_prominence <= 0:
         raise ValueError("Require 0 < threshold < 1 and positive min_prominence")
+    if not 0 <= min_relative_amplitude < 1:
+        raise ValueError("Require 0 <= min_relative_amplitude < 1")
     if not 0 < min_separation_days or not 0 < max_gap_days:
         raise ValueError("Separation and gap limits must be positive")
     values = pd.to_numeric(df[value_col])
@@ -448,19 +458,34 @@ def detect_growing_seasons(
             ):
                 selected.append(peak)
         selected.sort()
-        edges = [0, *selected, len(run) - 1]
-        troughs = [
-            left + int(np.argmin(smoothed[left : right + 1]))
-            for left, right in zip(edges, edges[1:])
-        ]
-        for left, peak, right in zip(troughs, selected, troughs[1:]):
+        floor = max(min_prominence, min_relative_amplitude * np.ptp(smoothed))
+        while True:
+            edges = [0, *selected, len(run) - 1]
+            troughs = [
+                left + int(np.argmin(smoothed[left : right + 1]))
+                for left, right in zip(edges, edges[1:])
+            ]
             # A trough on the run's edge may be cut off: the cycle is incomplete.
-            if left == 0 or right == len(run) - 1:
-                continue
+            cycles = [
+                (left, peak, right)
+                for left, peak, right in zip(troughs, selected, troughs[1:])
+                if 0 < left and right < len(run) - 1
+            ]
+            amplitude = {
+                peak: min(
+                    smoothed[peak] - smoothed[left], smoothed[peak] - smoothed[right]
+                )
+                for left, peak, right in cycles
+            }
+            # Drop the weakest cycle below the floor and re-split, so its
+            # neighbours absorb it, as MCD12Q2 does.
+            weak = [peak for peak in amplitude if amplitude[peak] < floor]
+            if not weak:
+                break
+            selected.remove(min(weak, key=amplitude.get))
+        for left, peak, right in cycles:
             rise = smoothed[peak] - smoothed[left]
             fall = smoothed[peak] - smoothed[right]
-            if min(rise, fall) < min_prominence:
-                continue
             start = (
                 left
                 + np.flatnonzero(
@@ -474,6 +499,6 @@ def detect_growing_seasons(
                 )[0]
             )
             records.append(
-                (run.index[start], run.index[peak], run.index[end], min(rise, fall))
+                (run.index[start], run.index[peak], run.index[end], amplitude[peak])
             )
     return pd.DataFrame(records, columns=["sos", "mos", "eos", "amplitude"])
