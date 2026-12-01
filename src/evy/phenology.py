@@ -423,6 +423,9 @@ def detect_growing_seasons(
             for left, right in zip(edges, edges[1:])
         ]
         for left, peak, right in zip(troughs, selected, troughs[1:]):
+            # A trough on the run's edge may be cut off: the cycle is incomplete.
+            if left == 0 or right == len(run) - 1:
+                continue
             rise = smoothed[peak] - smoothed[left]
             fall = smoothed[peak] - smoothed[right]
             if min(rise, fall) < min_prominence:

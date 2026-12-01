@@ -109,3 +109,14 @@ def test_climatology_never_dates_a_season_in_an_empty_month():
         assert result[key].iloc[0] is None or result[key].iloc[0] in observed
     assert result.loc[result.month > 6, "smoothed"].isna().all()
 
+
+def test_dated_detection_skips_cycle_cut_off_by_series_start():
+    dates = pd.date_range("2023-01-01", periods=40, freq="8D")
+    i = np.arange(len(dates))
+    values = (
+        0.15
+        + 0.5 * np.exp(-(((i - 3) / 3) ** 2))
+        + 0.5 * np.exp(-(((i - 22) / 3) ** 2))
+    )
+    seasons = detect_growing_seasons(pd.DataFrame({"date": dates, "mean": values}))
+    assert seasons.mos.tolist() == [dates[22]]
