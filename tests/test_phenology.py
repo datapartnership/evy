@@ -94,3 +94,18 @@ def test_dated_detection_returns_two_seasons_including_new_year():
     assert (seasons.sos < seasons.mos).all()
     assert (seasons.mos < seasons.eos).all()
     assert detect_growing_seasons(data.iloc[:2]).empty
+
+
+def test_climatology_never_dates_a_season_in_an_empty_month():
+    frame = pd.DataFrame(
+        {
+            "date": pd.date_range("2023-01-01", periods=6, freq="MS"),
+            "mean": [0.2, 0.3, 0.6, 0.7, 0.4, 0.2],
+        }
+    )
+    result = calculate_phenology(frame)
+    observed = set(range(1, 7))
+    for key in ("sos", "mos", "eos"):
+        assert result[key].iloc[0] is None or result[key].iloc[0] in observed
+    assert result.loc[result.month > 6, "smoothed"].isna().all()
+

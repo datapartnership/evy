@@ -234,11 +234,17 @@ def calculate_phenology(
             threshold=threshold,
         )
 
+        # Interpolated months fill the smoother's window but are not evidence:
+        # hide their smoothed values and never report them as season dates.
+        observed = rotated["value"].notna().to_numpy()
         result = rotated.assign(
-            smoothed=np.round(smoothed, 4),
-            sos=phenology["sos"],
-            mos=phenology["mos"],
-            eos=phenology["eos"],
+            smoothed=np.where(observed, np.round(smoothed, 4), np.nan),
+            **{
+                key: phenology[key]
+                if phenology[key] in set(rotated["month"][observed])
+                else None
+                for key in ("sos", "mos", "eos")
+            },
         )
 
         return result.sort_values("month").reset_index(drop=True)
